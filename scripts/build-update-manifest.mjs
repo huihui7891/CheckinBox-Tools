@@ -78,21 +78,6 @@ const platforms = {
   },
 };
 
-const msi =
-  files.find(
-    (name) =>
-      versionPattern.test(name) &&
-      /\.msi$/i.test(name) &&
-      !/^uninstall/i.test(name)
-  ) ||
-  files.find((name) => /\.msi$/i.test(name) && !/^uninstall/i.test(name));
-if (msi && files.includes(`${msi}.sig`)) {
-  platforms["windows-x86_64-msi"] = {
-    signature: readSignature(msi),
-    url: assetUrl(msi),
-  };
-}
-
 // macOS 应用内更新产物：ad-hoc 签名后的 .app 打的 tar.gz + minisign 签名。
 // 只支持 Apple Silicon，所以平台键是 darwin-aarch64。
 const macTar = args["mac-tar"];

@@ -41,8 +41,7 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": [
-      "nsis",
-      "msi"
+      "nsis"
     ],
     "icon": [
       "icons/32x32.png",
@@ -60,11 +59,6 @@
           "English"
         ],
         "displayLanguageSelector": false
-      },
-      "wix": {
-        "language": [
-          "zh-CN"
-        ]
       }
     },
     "shortDescription": "把散落在各 AI 编程工具里的每日积分签到收进一个窗口",

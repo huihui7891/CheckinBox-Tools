@@ -2,7 +2,7 @@
 // 把一次发版的产物同步到 Gitee 镜像：
 //   1. 确保 update 分支存在
 //   2. 确保对应 tag 的 Release 存在
-//   3. 上传安装包 / 便携版 / 校验和等附件（已存在的同名附件跳过）
+//   3. 上传安装包 / 便携版 / 校验和等附件（同名旧附件先删再传；单文件失败自动退避重试）
 //   4. 把 latest-cn.json 写到 update 分支根目录（客户端固定读这个 raw 地址）
 //
 // 用法（CI 或本地均可）：
@@ -17,6 +17,17 @@ import fs from "node:fs";
 import path from "node:path";
 
 const API = "https://gitee.com/api/v5";
+const API_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
+const RETRY_DELAYS_MS = [3_000, 8_000];
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
 
 function parseArgs(argv) {
   const args = {};
@@ -64,6 +75,36 @@ function log(message) {
   console.log(`[gitee] ${message}`);
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableError(error) {
+  if (error instanceof HttpError) {
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  // 网络断连（fetch failed / ECONNRESET / 超时 / DNS 抖动等）统一可重试
+  return true;
+}
+
+async function withRetry(label, fn, maxAttempts = 3) {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn(attempt);
+    } catch (error) {
+      lastError = error;
+      if (attempt >= maxAttempts || !isRetryableError(error)) {
+        throw error;
+      }
+      const delayMs = RETRY_DELAYS_MS[attempt - 1] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+      log(`${label} 失败（第 ${attempt}/${maxAttempts} 次）：${error.message}；${delayMs / 1000}s 后重试...`);
+      await sleep(delayMs);
+    }
+  }
+  throw lastError;
+}
+
 async function readJson(response) {
   const text = await response.text();
   try {
@@ -74,36 +115,42 @@ async function readJson(response) {
 }
 
 async function request(method, url, body) {
+  const cleanUrl = url.split("?")[0];
   if (dryRun) {
-    log(`[dry-run] ${method} ${url.split("?")[0]}`);
+    log(`[dry-run] ${method} ${cleanUrl}`);
     return { ok: true, status: 200, data: null, dryRun: true };
   }
-  const init = { method };
-  if (body !== undefined) {
-    init.headers = { "Content-Type": "application/json;charset=UTF-8" };
-    init.body = JSON.stringify(body);
-  }
-  const response = await fetch(url, init);
-  const data = await readJson(response);
-  if (!response.ok) {
-    const detail = typeof data === "string" ? data : JSON.stringify(data);
-    throw new Error(`${method} ${url.split("?")[0]} -> ${response.status} ${detail}`);
-  }
-  return { ok: true, status: response.status, data };
+  return withRetry(`${method} ${cleanUrl}`, async () => {
+    const init = { method, signal: AbortSignal.timeout(API_TIMEOUT_MS) };
+    if (body !== undefined) {
+      init.headers = { "Content-Type": "application/json;charset=UTF-8" };
+      init.body = JSON.stringify(body);
+    }
+    const response = await fetch(url, init);
+    const data = await readJson(response);
+    if (!response.ok) {
+      const detail = typeof data === "string" ? data : JSON.stringify(data);
+      throw new HttpError(response.status, `${method} ${cleanUrl} -> ${response.status} ${detail}`);
+    }
+    return { ok: true, status: response.status, data };
+  });
 }
 
 async function getJson(url, allow404 = false) {
+  const cleanUrl = url.split("?")[0];
   if (dryRun) {
-    log(`[dry-run] GET ${url.split("?")[0]}`);
+    log(`[dry-run] GET ${cleanUrl}`);
     return null;
   }
-  const response = await fetch(url);
-  if (allow404 && response.status === 404) return null;
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(`GET ${url.split("?")[0]} -> ${response.status} ${JSON.stringify(data)}`);
-  }
-  return data;
+  return withRetry(`GET ${cleanUrl}`, async () => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+    if (allow404 && response.status === 404) return null;
+    const data = await readJson(response);
+    if (!response.ok) {
+      throw new HttpError(response.status, `GET ${cleanUrl} -> ${response.status} ${JSON.stringify(data)}`);
+    }
+    return data;
+  });
 }
 
 async function ensureBranch() {
@@ -147,55 +194,87 @@ function listAssetFiles() {
   }
   const files = fs
     .readdirSync(assetsDir)
-    .filter((name) => /\.(exe|msi|sig|txt|dmg|gz)$/i.test(name))
+    .filter((name) => /\.(exe|txt|dmg|gz)$/i.test(name))
     .map((name) => path.join(assetsDir, name));
   if (files.length === 0) throw new Error(`产物目录里没有可上传的文件：${assetsDir}`);
   return files;
 }
 
-async function uploadAssets(releaseId) {
+async function fetchAttachMap(releaseId) {
   const current = await getJson(
     `${repoApi}/releases/${releaseId}/attach_files?${authQuery}&per_page=100`,
     true
   );
-  const existing = new Map(
+  return new Map(
     (Array.isArray(current) ? current : current?.files || []).map((item) => [item.name, item])
   );
+}
+
+async function deleteAttachmentIfPresent(releaseId, old, name, reason) {
+  if (!old) return;
+  if (dryRun) {
+    log(`[dry-run] 删除旧附件 ${name} 后重新上传`);
+    return;
+  }
+  if (!old.id) throw new Error(`附件 ${name} 缺少 id，无法替换`);
+  await request(
+    "DELETE",
+    `${repoApi}/releases/${releaseId}/attach_files/${old.id}?${authQuery}`
+  );
+  log(`已删除旧附件 ${name}（${reason}）`);
+}
+
+async function uploadAssets(releaseId) {
+  const existing = await fetchAttachMap(releaseId);
 
   for (const file of listAssetFiles()) {
     const name = path.basename(file);
-    const old = existing.get(name);
-    if (old) {
-      // 同名附件必须替换，不能跳过：CI 重跑会重新构建安装包（NSIS 带时间戳，
-      // 字节不同但文件名相同），沿用旧附件会让客户端下到旧包、而 latest-cn.json
-      // 已经换成新签名 —— 表现就是 tauri updater 报「signature verification failed」。
-      if (dryRun) {
-        log(`[dry-run] 删除旧附件 ${name} 后重新上传`);
-        continue;
-      }
-      if (!old.id) throw new Error(`附件 ${name} 缺少 id，无法替换`);
-      await request(
-        "DELETE",
-        `${repoApi}/releases/${releaseId}/attach_files/${old.id}?${authQuery}`
-      );
-      log(`已删除旧附件 ${name}（同一发版重跑，产物已变化）`);
-    }
     if (dryRun) {
-      log(`[dry-run] 上传附件 ${name}`);
+      if (existing.get(name)) {
+        log(`[dry-run] 删除旧附件 ${name} 后重新上传`);
+      } else {
+        log(`[dry-run] 上传附件 ${name}`);
+      }
       continue;
     }
-    const form = new FormData();
-    form.append("access_token", token);
-    form.append("file", new Blob([fs.readFileSync(file)]), name);
-    const response = await fetch(`${repoApi}/releases/${releaseId}/attach_files`, {
-      method: "POST",
-      body: form,
+
+    const bytes = fs.readFileSync(file);
+    const sizeMb = (bytes.byteLength / 1024 / 1024).toFixed(1);
+
+    await withRetry(`上传 ${name}`, async (attempt) => {
+      if (attempt === 1) {
+        const old = existing.get(name);
+        if (old) {
+          // 同名附件必须替换，不能跳过：CI 重跑会重新构建安装包（NSIS 带时间戳，
+          // 字节不同但文件名相同），沿用旧附件会让客户端下到旧包、而 latest-cn.json
+          // 已经换成新签名 —— 表现就是 tauri updater 报「signature verification failed」。
+          await deleteAttachmentIfPresent(releaseId, old, name, "同一发版重跑，产物已变化");
+          existing.delete(name);
+        }
+      } else {
+        // 若上一次上传已落盘但回包中断，重传前先清理同名残留避免冲突
+        const latest = await fetchAttachMap(releaseId);
+        const residual = latest.get(name);
+        if (residual) {
+          await deleteAttachmentIfPresent(releaseId, residual, name, "清理上次中断残留附件");
+        }
+      }
+
+      const form = new FormData();
+      form.append("access_token", token);
+      form.append("file", new Blob([bytes]), name);
+      const response = await fetch(`${repoApi}/releases/${releaseId}/attach_files`, {
+        method: "POST",
+        body: form,
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        const detail = await response.text();
+        throw new HttpError(response.status, `上传 ${name} 失败：${response.status} ${detail}`);
+      }
     });
-    if (!response.ok) {
-      const detail = await response.text();
-      throw new Error(`上传 ${name} 失败：${response.status} ${detail}`);
-    }
-    log(`已上传 ${name}（${(fs.statSync(file).size / 1024 / 1024).toFixed(1)} MB）`);
+
+    log(`已上传 ${name}（${sizeMb} MB）`);
   }
 }
 
@@ -243,7 +322,11 @@ async function verify() {
   for (const url of checks) {
     let status;
     try {
-      const response = await fetch(url, { method: "HEAD", redirect: "follow" });
+      const response = await fetch(url, {
+        method: "HEAD",
+        redirect: "follow",
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+      });
       status = response.status;
     } catch (error) {
       unreachable.push(`${error.message} ${url}`);

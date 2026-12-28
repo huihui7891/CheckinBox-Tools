@@ -14,7 +14,7 @@
 >
 > **直接下载**：[GitHub Releases](https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest) ·
 > [Gitee 国内下载](https://gitee.com/skyblueee_1024/CheckinBox-Tools/releases) ——
-> Windows 安装包、MSI 和免安装便携版。想从源码构建或参与开发，见[从源码构建](#从源码构建开发者)。
+> Windows 安装包、免安装便携版和 macOS 安装镜像。想从源码构建或参与开发，见[从源码构建](#从源码构建开发者)。
 >
 > **主仓库在 GitHub**：开发、Issue、PR 都走 GitHub。Gitee 仓库只是**国内下载 / 自动更新镜像**
 > （由 CI 单向强制同步，不接受 PR）；国内网络打不开 GitHub 时，用上面的 Gitee 下载或国内镜像站。
@@ -254,7 +254,6 @@
 | 文件 | 适用场景 |
 |---|---|
 | `CheckinBox_<版本>_x64-setup.exe` | **推荐**：中文安装向导，用户级安装，不需要管理员权限 |
-| `CheckinBox_<版本>_x64_zh-CN.msi` | 企业部署（组策略 / 批量分发） |
 | `CheckinBox_<版本>_portable.exe` | 免安装，双击即用 |
 | `CheckinBox_<版本>_arm64.dmg` | macOS（Apple Silicon）：拖进「应用程序」；首次打开按下方「macOS 首次打开」放行 |
 | `SHA256SUMS.txt` | 下载校验 |
@@ -287,7 +286,7 @@ macOS 版只做了 ad-hoc 签名，没有 Apple Developer ID 签名与公证，�
 ### 自动更新
 
 - **安装版（NSIS）**：启动 1 分钟后自动检查更新，挂机期间按间隔（默认 6 小时）复查；设置 → 软件更新可关闭自动检查、切换更新源（自动 / 国内 Gitee 镜像 / GitHub）或手动检查，侧栏左下角版本号旁也有「检查更新」快捷按钮。更新弹窗显示版本、更新内容和下载进度，安装后重启生效。
-- **便携版 / MSI 版**：不自动安装，会提示下载新版；账号和配置不会丢。
+- **便携版**：不自动安装，会提示下载新版；账号和配置不会丢。
 - **macOS 版**：从 v0.3.6 起支持应用内自动更新——首次安装仍需按上方「macOS 首次打开」放行一次，之后的版本在应用内下载、替换并重启，不再触发 Gatekeeper。
 - **从 v0.2.4 及更早版本升级**：这些版本没有多源能力，国内无代理时收不到新版本，需要从 [Gitee 镜像](https://gitee.com/skyblueee_1024/CheckinBox-Tools/releases) 手动下载一次 **v0.2.5 或更新版本**；装上 v0.2.5 及之后版本即可自动更新。
 - **维护者发版**：先更新 `CHANGELOG.md` 对应版本段落，`node scripts/sync-version.mjs` 同步版本号，再打 `v<version>` tag。Release workflow 会生成 `latest.json`，并自动把 master 与 tag 强制同步到 Gitee（镜像仓库是单向的）、创建 Release、更新 `update` 分支的 `latest-cn.json`；镜像同步成功后才公开 GitHub Release。
@@ -338,7 +337,7 @@ npx tauri build --no-bundle --features custom-protocol
 >    （`拒绝访问 (os error 5)`）。「关窗口」≠「进程结束」，按进程名确认。
 >    若进程没退干净，新 exe 还会因 WebView2 用户数据目录被占用而静默退出（0x800700AA）。
 
-### 打包安装程序（NSIS / MSI）
+### 打包安装程序（NSIS）
 
 ```bash
 npx tauri build --features custom-protocol
@@ -348,8 +347,7 @@ npx tauri build --features custom-protocol
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| `nsis/CheckinBox_<版本>_x64-setup.exe` | 约 2.1 MB | 推荐：中文安装向导，用户级安装 |
-| `msi/CheckinBox_<版本>_x64_zh-CN.msi` | 约 3.5 MB | 企业部署（组策略/批量分发） |
+| `nsis/CheckinBox_<版本>_x64-setup.exe` | 约 4 MB | 推荐：中文安装向导，用户级安装 |
 
 - 用户级安装，不需要管理员权限，装到 `%LOCALAPPDATA%\CheckinBox\`。
 - 卸载会移除程序文件、快捷方式和注册表项，但保留 `%APPDATA%\CheckinBox\` 数据目录。
@@ -369,9 +367,10 @@ git push origin v0.1.0
 
 Release 资产：
 
-- `CheckinBox_<版本>_x64-setup.exe`：NSIS 安装包（推荐）
-- `CheckinBox_<版本>_x64_zh-CN.msi`：企业部署
-- `CheckinBox_<版本>_portable.exe`：免安装便携版
+- `CheckinBox_<版本>_x64-setup.exe`：Windows NSIS 安装包（推荐，支持应用内自动更新）
+- `CheckinBox_<版本>_portable.exe`：Windows 免安装便携版
+- `CheckinBox_<版本>_arm64.dmg`：macOS 安装镜像（M 系列）
+- `CheckinBox_<版本>_arm64.app.tar.gz`：macOS 应用内自动更新归档包
 - `SHA256SUMS.txt`：校验和
 
 构建完成后到 Actions 确认结果、到 Releases 检查资产，再点发布。也可以在
