@@ -101,8 +101,12 @@ sh rustup-init.sh -y --default-toolchain stable --profile minimal --no-modify-pa
 2. **官网下载直链随版本更新**：`site/index.html` 里搜 `releases/download/v<版本>`（hero 与下载区共 8 处：
    Windows exe + macOS dmg × Gitee/GitHub），另有版本横幅与 `releases/tag/v<版本>` 链接要一起改，不发新版会 404；
 3. 打 tag `v<版本>` → Release workflow（Windows + macOS dmg 双平台）→ 核对双更新源 latest 与官网 announcement；
-4. 官网镜像站当前托管在 MiniMax Code 站点（`https://2i6tw9xlniltg.space.mcode.cn/`）：改完 `site/` 要重新部署镜像站；
-   旧 Qoder 站点积分耗尽已停止维护，下一版起客户端侧栏链接随包切换到新地址。
+4. 官网镜像站当前托管在 MiniMax Code 站点（`https://2i6tw9xlniltg.space.mcode.cn/`）：改完 `site/` 并推完公告提交后，
+   由本地发版流程派发本机 `minimaxcode` Worker 将 `site/` 原地重新部署到该站点（旧 Qoder 站点已停止维护）；
+   - **触发时机**：必须在 `Release 双端资产发布成功 → 推送 site/ 公告提交` **全部完成后**才执行；
+   - **入口定位与传参**：从 `$env:USERPROFILE\.minimax-code\acp-releases` 按版本号倒序过滤**实际包含 `node_modules\.bin\mcode.cmd`** 的最新目录（避开 `.staging` / `.lock` 残留目录）；Windows 下调用 `mcode.cmd exec` 必须用 **`--input -` 通过标准输入传入多行提示词**（直接作为命令行参数会被 `cmd.exe` 截断在首个换行符），推荐 `--model minimax/MiniMax-M3.1-Flash --permission full --max-steps 5 --timeout 90s`；
+   - **防切号串站护栏（强约束）**：本机 MiniMax Code 有多账号且可能自动切号，而 `2i6tw9xlniltg.space.mcode.cn` 绑定在归属账号 **`Skyblueee`（`userID=1w4gAVe2NJRj`）** 下，节点 **`node_id="474860131574062"`**（`/AI生成/CheckinBox-2i6tw9xlniltg`）。派发前必须先读取 `%APPDATA%\MiniMax\minimax-agent-cn-config.json`（仅核对 `sharedUser.userID` / `subUserName`），确认当前登录为 `1w4gAVe2NJRj`；调用 `website_deploy` 时**必须原样传入字符串 `node_id="474860131574062"`、`path="site"`、`source_path="site"`、`project_name="CheckinBox"`**，严禁省略 `node_id` 新建随机 `*.space.mcode.cn` 站点；若当前已切号或部署报错找不到节点，立即中止并提示用户切回 `Skyblueee` 后再部署；
+   - **回读验收**：部署完成后带时间戳参数请求 `https://2i6tw9xlniltg.space.mcode.cn/announcement.json?t=<ts>`（避开短时 CDN 缓存），确认 `id` 已更新为 `v<版本>-YYYY-MM-DD`。
 
 ### 发版文案与公告规范（CheckinBox 统一模板）
 
