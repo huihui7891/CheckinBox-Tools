@@ -478,9 +478,6 @@ fn effective_claim_mode(state: &AppState, provider_id: &str, capability: ClaimMo
 /// 汇总所有账号的今日状态。
 #[tauri::command]
 pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Overview, String> {
-    // ZCode 切号由客户端自己的 OAuth 完成，我们只能看到本地 jwt 变了：
-    // 每轮概览先对一下，池里没有就把新登录的账号补进去（切完自动入池）。
-    capture_zcode_login_if_new(&state).await;
     // 修掉 config 里指向「已不在池里」的当前账号标记：否则界面会一直显示
     // 「与当前账号不一致 / 不在账号池」（删号、或账号池被重置后都会留下这种野指针）。
     heal_active_accounts(&state);
@@ -4134,12 +4131,6 @@ fn reuse_qoder_pool_id(store: &AccountStore, account: &mut Account) {
     }
 }
 
-/// ZCode 切号后自动入池。
-///
-/// 客户端切号走它自己的 OAuth，我们感知不到过程；但切完本地 `credentials.json`
-/// 里的 jwt 就变成新账号了。每轮概览对它一次：池里没有就补进来，有但 jwt 变了
-/// 就更新（同一账号重新登录会换 token，旧 jwt 可能被服务端作废）；
-/// 顺带清掉旧版认错人留下的重复条目。
 /// 修正 `config.active_accounts` 里指向已不存在账号的野指针。
 ///
 /// 触发场景：删掉当前账号、账号池被重置/迁移、或旧版本留下的 id（如 Trae 之前用业务 uid
@@ -4179,47 +4170,6 @@ fn heal_active_accounts(state: &AppState) {
     }
     if changed {
         let _ = config.save();
-    }
-}
-
-async fn capture_zcode_login_if_new(state: &AppState) {
-    let Some(provider) = state.provider("zcode") else {
-        return;
-    };
-    let Ok(found) = provider.discover().await else {
-        return;
-    };
-    for (mut account, cred) in found {
-        let mut store = state.store.lock().unwrap();
-        // 同一个账号可能因为历史 ID 规则留下两条记录：多于一条时才去对账，
-        // 平时（只有一条）不做解密开销。
-        if store.list_of("zcode").len() > 1 {
-            merge_zcode_pool_duplicates(&mut store, &account, &cred);
-        }
-        let existing = store
-            .list_of("zcode")
-            .into_iter()
-            .find(|item| item.id == account.id);
-        // 池里已有这个账号：jwt 变了，或者旧池条目缺 OAuth 令牌而本机能补齐时写回，保留原来的创建时间 / 最近使用。
-        if let Some(old) = existing {
-            let old_cred = store.credential("zcode", &account.id).ok();
-            let same_jwt = old_cred
-                .as_ref()
-                .and_then(|c| c["jwt"].as_str())
-                .is_some_and(|old_jwt| Some(old_jwt) == cred["jwt"].as_str());
-            let new_has_oauth = cred["oauth_provider"].as_str().is_some_and(|s| !s.is_empty())
-                && cred["access_token"].as_str().is_some_and(|s| !s.is_empty());
-            let old_has_oauth = old_cred.as_ref().is_some_and(|c| {
-                c["oauth_provider"].as_str().is_some_and(|s| !s.is_empty())
-                    && c["access_token"].as_str().is_some_and(|s| !s.is_empty())
-            });
-            if same_jwt && (!new_has_oauth || old_has_oauth) {
-                continue;
-            }
-            account.created_at = old.created_at;
-            account.last_used = old.last_used;
-        }
-        let _ = store.upsert(account, &cred);
     }
 }
 

@@ -457,7 +457,7 @@ npx tsc --noEmit                            # 前端类型检查
 ### ZCode（智谱 Z.ai）
 
 - 登录态在 `~/.zcode/v2/credentials.json`（AES-256-GCM，密钥来自 Windows 凭据管理器）。
-- **多账号**：账号池可同时存多个号，各自用池里的 jwt 查额度 / 套餐，不用切客户端。切号走 ZCode 自带的「设置 → 模型供应商 → Coding Plan → 切换账号」，切完刷新自动入池（同一账号重新登录会顺带更新 jwt）。
+- **多账号**：账号池可同时存多个号，各自用池里的 jwt 查额度 / 套餐，不用切客户端。切号走 ZCode 自带的「设置 → 模型供应商 → Coding Plan → 切换账号」，切完点「从本机导入」即可入池（同一账号重新登录再次导入会覆盖更新 jwt）。
 - **可领活动要看两个接口**：`billing/preview` 只认四段版本号（`4.0.0.x`）；周末 WEEKEND BUILD 这类限时活动只在营销位 `marketing/touch` 下发，命中带 `zcode_plan` 的横幅/弹窗才标「可领取」，再用 `billing/balance` 交叉验证是否已领。
 - **额度按模型拆开**：Start Plan 的 GLM-5.4 300 万 + GLM-5.3-Flash 500 万会分别展示，不再只取第一个 entitlement。
 

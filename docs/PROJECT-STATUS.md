@@ -414,7 +414,7 @@ refreshTokenExpiresAt, user:{id,name,email,phone,avatarUrl}, authenticationConte
   （含密钥指纹校验）。
 - **多账号**：池里每个号存自己的 jwt，额度/套餐各查各的，界面不依赖客户端当前登录。
   切号仍走客户端自带 OAuth（「设置 → 模型供应商 → Coding Plan → 切换账号」），
-  切完 `overview` 里的 `capture_zcode_login_if_new` 自动入池并更新 jwt。
+  切完点「从本机导入」入池或覆盖更新 jwt（不再在 `overview` 里自动抓回，避免已移除账号复活）。
 - **可领活动有两个来源**：`billing/preview` 只认**四段**版本号（`4.0.0.x`；传三段服务端返回
   `{"code":0}` 且无 `data`，会被误判成「没有可领」）；周末 WEEKEND BUILD 这类限时活动只在
   营销位 `GET /api/v1/marketing/touch?seq=N` 的 `deliveries[].banner.background.args.zcode_plan`
@@ -585,7 +585,7 @@ refreshTokenExpiresAt, user:{id,name,email,phone,avatarUrl}, authenticationConte
     - 判断「客户端是否在跑」必须用 `client_process_state`（三态），`Unknown` 按
       「可能在跑」处理，绝不自己刷。
 15. **ZCode 不能代切号**：切号只能用它自己的 OAuth（「设置 → 模型供应商 → Coding Plan
-    → 切换账号」）。工具能做的只有：切完刷新自动入池、每个号用池里的 jwt 各查各的额度。
+    → 切换账号」）。工具能做的只有：切完手动「从本机导入」入池、每个号用池里的 jwt 各查各的额度。
     回写 `credentials.json` 的自动切号**没做**（要整份快照 + 回写 + 重启 + 备份回滚，
     风险收益比暂时不划算）。
 16. **码道在封面蛋卡里的名字会折成两行**（`CodeArts（华为码 / 道）`）：显示名按要求是

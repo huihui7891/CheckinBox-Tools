@@ -307,7 +307,7 @@ export default function AgentGroupPanel({
             </p>
             {provider.id === "zcode" && (
               <p className="panel-sub">
-                多账号：ZCode 只能在它自己的客户端切号——打开 ZCode →「设置 → 模型供应商 → Coding Plan → 切换账号」，切完回来刷新一下就会自动加入账号池（不用再点导入）；各账号额度独立查询，不受当前登录影响
+                多账号：ZCode 只能在它自己的客户端切号——打开 ZCode →「设置 → 模型供应商 → Coding Plan → 切换账号」，切完回来点「从本机导入」即可加入账号池；各账号额度独立查询，不受当前登录影响
               </p>
             )}
             {clientAccount && (

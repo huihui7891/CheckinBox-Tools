@@ -313,6 +313,8 @@ describe("AgentGroupPanel（福利统一口径：收在标题旁胶囊，展开�
     renderPanel(
       group({ provider: provider({ id: "zcode", name: "ZCode", supportsClaim: false }) })
     );
+    expect(screen.getByText(/切完回来点「从本机导入」即可加入账号池/)).toBeInTheDocument();
+    expect(screen.queryByText(/自动加入账号池/)).not.toBeInTheDocument();
     const brief = openWelfarePanel("ZCode");
     expect(within(brief).queryByText("每日")).not.toBeInTheDocument();
     expect(within(brief).getByText("新用户")).toBeInTheDocument();
