@@ -174,6 +174,7 @@ export const api = {
   switchClientAccount: (providerId: string, accountId: string) =>
     invoke<SwitchOutcome>("switch_client_account", { providerId, accountId }),
   getLogs: (days = 7) => invoke<LogEntry[]>("get_logs", { days }),
+  fetchHomeAnnouncement: () => invoke<unknown>("fetch_home_announcement"),
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   pickTransferSavePath: (plaintext: boolean, cockpit: boolean) =>
     invoke<string | null>("pick_transfer_save_path", { plaintext, cockpit }),

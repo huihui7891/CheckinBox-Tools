@@ -3001,6 +3001,105 @@ pub async fn check_update(
     crate::core::updater::check(webview, crate::core::updater::UpdateSource::parse(&source)).await
 }
 
+/// 首页公告多源配置：(URL, 是否强制国内直连不吃代理)。
+///
+/// - 第一主源：自有 Gitee 仓库 raw 地址（Rust 后端不受 WebView CORS 限制、国内免代理、1 分钟缓存）；
+/// - 第二源：自有 GitHub Pages（允许走系统代理，便于海外或开代理网络兜底）；
+/// - 第三源：MiniMax 镜像站（纯备用，不依赖第三方托管当主源）。
+const HOME_ANNOUNCEMENT_URLS: &[(&str, bool)] = &[
+    (
+        "https://gitee.com/skyblueee_1024/CheckinBox-Tools/raw/master/site/announcement.json",
+        true,
+    ),
+    (
+        "https://skyblueeelabs.github.io/CheckinBox-Tools/announcement.json",
+        false,
+    ),
+    (
+        "https://2i6tw9xlniltg.space.mcode.cn/announcement.json",
+        true,
+    ),
+];
+
+/// 校验远端公告 JSON：
+/// - `Some(None)`：显式返回 `null`，表示隐藏公告；
+/// - `Some(Some(obj))`：含非空字符串 `id` 与 `text` 的合法公告对象；
+/// - `None`：格式无效，调用方应继续尝试下一个源。
+fn validate_announcement_json(value: serde_json::Value) -> Option<Option<serde_json::Value>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    let obj = value.as_object()?;
+    let id = obj.get("id")?.as_str()?.trim();
+    let text = obj.get("text")?.as_str()?.trim();
+    if id.is_empty() || text.is_empty() {
+        return None;
+    }
+    Some(Some(value))
+}
+
+async fn fetch_announcement_from_sources<F, Fut>(
+    sources: &[(&str, bool)],
+    mut fetcher: F,
+) -> Result<Option<serde_json::Value>, String>
+where
+    F: FnMut(&str, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+{
+    let mut last_err = None;
+    for &(url, direct) in sources {
+        match fetcher(url, direct).await {
+            Ok(value) => {
+                if let Some(parsed) = validate_announcement_json(value) {
+                    return Ok(parsed);
+                }
+                last_err = Some(format!("公告内容格式无效：{url}"));
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "公告拉取失败".to_string()))
+}
+
+/// 通过 Rust 后端拉取首页公告，彻底避开 WebView 对 Gitee raw 的 CORS 拦截。
+#[tauri::command]
+pub async fn fetch_home_announcement() -> Result<Option<serde_json::Value>, String> {
+    let direct_client = crate::core::http::direct_client_builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("初始化直连公告客户端失败：{e}"))?;
+    let proxy_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("初始化公告客户端失败：{e}"))?;
+
+    fetch_announcement_from_sources(HOME_ANNOUNCEMENT_URLS, |url, direct| {
+        let client = if direct {
+            direct_client.clone()
+        } else {
+            proxy_client.clone()
+        };
+        let url = url.to_string();
+        async move {
+            let resp = client
+                .get(&url)
+                .header(reqwest::header::CACHE_CONTROL, "no-cache")
+                .send()
+                .await
+                .map_err(|e| format!("请求 {url} 失败：{e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("请求 {url} 返回 HTTP {}", resp.status().as_u16()));
+            }
+            resp.json::<serde_json::Value>()
+                .await
+                .map_err(|e| format!("解析 {url} JSON 失败：{e}"))
+        }
+    })
+    .await
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OldInstallInfo {
@@ -6957,5 +7056,57 @@ mod tests {
             .expect("部分解密失败应提示跳过数量");
         assert!(partial.contains("2/18"));
         assert!(partial.contains("AES-GCM 解密失败"));
+    }
+
+    #[test]
+    fn 首页公告源顺序为自有gitee主源优先_github其次_镜像站兜底() {
+        assert_eq!(HOME_ANNOUNCEMENT_URLS.len(), 3);
+        assert!(HOME_ANNOUNCEMENT_URLS[0].0.contains("gitee.com"));
+        assert!(HOME_ANNOUNCEMENT_URLS[0].1, "Gitee 主源应走国内直连");
+        assert!(HOME_ANNOUNCEMENT_URLS[1].0.contains("github.io"));
+        assert!(!HOME_ANNOUNCEMENT_URLS[1].1, "GitHub Pages 应允许走系统代理");
+        assert!(HOME_ANNOUNCEMENT_URLS[2].0.contains("space.mcode.cn"));
+        assert!(HOME_ANNOUNCEMENT_URLS[2].1, "镜像站备用源应走国内直连");
+    }
+
+    #[tokio::test]
+    async fn 首页公告拉取按顺序回退并支持显式空公告() {
+        let sources = &[("src-1", true), ("src-2", false), ("src-3", true)];
+
+        // 第一源失败、第二源返回无效格式、第三源成功
+        let mut visited = Vec::new();
+        let got = fetch_announcement_from_sources(sources, |url, _direct| {
+            visited.push(url.to_string());
+            let url = url.to_string();
+            async move {
+                match url.as_str() {
+                    "src-1" => Err("timeout".to_string()),
+                    "src-2" => Ok(json!({ "id": "", "text": "无效空 id" })),
+                    _ => Ok(json!({ "id": "v0.4.2", "text": "新版公告" })),
+                }
+            }
+        })
+        .await
+        .expect("第三源成功应返回公告");
+        assert_eq!(visited, vec!["src-1", "src-2", "src-3"]);
+        assert_eq!(got.unwrap()["id"], "v0.4.2");
+
+        // 第一源显式返回 null 应直接清公告，不再继续请求备用源
+        let mut visited_null = Vec::new();
+        let cleared = fetch_announcement_from_sources(sources, |url, _| {
+            visited_null.push(url.to_string());
+            async { Ok(serde_json::Value::Null) }
+        })
+        .await
+        .expect("显式 null 应返回 Ok(None)");
+        assert!(cleared.is_none());
+        assert_eq!(visited_null, vec!["src-1"]);
+
+        // 全部失败返回 Err
+        assert!(fetch_announcement_from_sources(sources, |_, _| async {
+            Err("offline".to_string())
+        })
+        .await
+        .is_err());
     }
 }

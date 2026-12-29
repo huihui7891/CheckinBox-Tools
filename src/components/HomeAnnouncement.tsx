@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import bundledAnnouncement from "../../site/announcement.json";
+import { api } from "../lib/api";
 
-// 公告多源：国内 Gitee 镜像优先，GitHub Pages 兜底，都失败时用安装包内置版本
+// 前端兜底多源（仅在浏览器预览 / Rust 命令不可用时生效；桌面端优先走 Rust 后端直连拉取，无 CORS 限制）
 const FEED_URLS = [
   "https://gitee.com/skyblueee_1024/CheckinBox-Tools/raw/master/site/announcement.json",
   "https://skyblueeelabs.github.io/CheckinBox-Tools/announcement.json",
+  "https://2i6tw9xlniltg.space.mcode.cn/announcement.json",
 ];
 const CACHE_KEY = "checkinbox.home-announcement";
 const dismissalKey = (id: string) => `${CACHE_KEY}.dismissed.${id}`;
@@ -63,6 +65,21 @@ export default function HomeAnnouncement({ onOpenDetails }: { onOpenDetails: (ur
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 6000);
     async function refresh() {
+      try {
+        const backendValue = await api.fetchHomeAnnouncement();
+        const next = parseAnnouncement(backendValue);
+        if (next !== undefined) {
+          if (controller.signal.aborted) return;
+          setAnnouncement(next);
+          localStorage.setItem(CACHE_KEY, JSON.stringify(next));
+          window.clearTimeout(timeout);
+          return;
+        }
+      } catch {
+        // 后端命令不可用（如浏览器预览）或拉取失败时，继续尝试前端 fetch 兜底
+        if (controller.signal.aborted) return;
+      }
+
       for (const url of FEED_URLS) {
         try {
           const response = await fetch(url, {
