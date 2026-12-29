@@ -8,7 +8,7 @@ import TimeInput from "./TimeInput";
 import BackupPanel from "./BackupPanel";
 import TransferDialog from "./TransferDialog";
 
-const GITHUB_REPO_URL = "https://github.com/SkyblueeeLabs/CheckinBox-Tools";
+const GITHUB_REPO_URL = "https://github.com/skyblueeelabs/CheckinBox-Tools";
 const GITHUB_PR_URL = `${GITHUB_REPO_URL}/pulls`;
 const GITHUB_ISSUE_URL = `${GITHUB_REPO_URL}/issues/new`;
 

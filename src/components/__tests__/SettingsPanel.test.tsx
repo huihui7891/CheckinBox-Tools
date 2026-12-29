@@ -275,17 +275,17 @@ describe("SettingsPanel（设置页 tab）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /点个 Star/ }));
     expect(api.openExternal).toHaveBeenCalledWith(
-      "https://github.com/SkyblueeeLabs/CheckinBox-Tools"
+      "https://github.com/skyblueeelabs/CheckinBox-Tools"
     );
 
     fireEvent.click(screen.getByRole("button", { name: "参与建设 PR" }));
     expect(api.openExternal).toHaveBeenCalledWith(
-      "https://github.com/SkyblueeeLabs/CheckinBox-Tools/pulls"
+      "https://github.com/skyblueeelabs/CheckinBox-Tools/pulls"
     );
 
     fireEvent.click(screen.getByRole("button", { name: "提 Issue" }));
     expect(api.openExternal).toHaveBeenCalledWith(
-      "https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/new"
+      "https://github.com/skyblueeelabs/CheckinBox-Tools/issues/new"
     );
   });
 });

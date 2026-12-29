@@ -7,7 +7,7 @@
 - `tauri-plugin-updater` + `tauri-plugin-process`
 - `bundle.createUpdaterArtifacts: true`
 - 单一 `latest.json`，由 GitHub Release 提供：
-  `https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest/download/latest.json`
+  `https://github.com/skyblueeelabs/CheckinBox-Tools/releases/latest/download/latest.json`
 - NSIS 安装版自动下载、校验签名、安装并重启。
 - 便携版和 MSI 版不自动安装，只提示下载新版。
 
@@ -34,7 +34,7 @@ SmartScreen 的「未知发布者」。
       "pubkey": "<minisign 公钥>",
       "endpoints": [
         "https://gitee.com/skyblueee_1024/CheckinBox-Tools/raw/update/latest-cn.json",
-        "https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest/download/latest.json"
+        "https://github.com/skyblueeelabs/CheckinBox-Tools/releases/latest/download/latest.json"
       ]
     }
   }

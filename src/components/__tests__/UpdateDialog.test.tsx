@@ -69,8 +69,8 @@ describe("UpdateDialog", () => {
 
   it("更新说明里的 PR / issue / 贡献者链接可点击并交给系统浏览器", () => {
     const onOpenLink = vi.fn();
-    const url = "https://github.com/SkyblueeeLabs/CheckinBox-Tools/pull/8";
-    const prUrl = "https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/9";
+    const url = "https://github.com/skyblueeelabs/CheckinBox-Tools/pull/8";
+    const prUrl = "https://github.com/skyblueeelabs/CheckinBox-Tools/issues/9";
     renderDialog({
       onOpenLink,
       update: {

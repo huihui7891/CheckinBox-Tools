@@ -17,7 +17,7 @@ pub const GITEE_MANIFEST_URL: &str =
     "https://gitee.com/skyblueee_1024/CheckinBox-Tools/raw/update/latest-cn.json";
 /// GitHub 官方清单。注意 Gitee 没有 `/releases/latest/download` 这类别名（实测 404）。
 pub const GITHUB_MANIFEST_URL: &str =
-    "https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest/download/latest.json";
+    "https://github.com/skyblueeelabs/CheckinBox-Tools/releases/latest/download/latest.json";
 
 /// 单个更新源的请求超时。
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);

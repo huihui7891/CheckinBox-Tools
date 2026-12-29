@@ -37,11 +37,11 @@ describe("ChangelogDialog（更新日志）", () => {
     const prLink = within(dialog).getByRole("link", { name: "PR #8" });
     expect(prLink).toHaveAttribute(
       "href",
-      "https://github.com/SkyblueeeLabs/CheckinBox-Tools/pull/8"
+      "https://github.com/skyblueeelabs/CheckinBox-Tools/pull/8"
     );
     fireEvent.click(prLink);
     expect(onOpenLink).toHaveBeenCalledWith(
-      "https://github.com/SkyblueeeLabs/CheckinBox-Tools/pull/8"
+      "https://github.com/skyblueeelabs/CheckinBox-Tools/pull/8"
     );
   });
 

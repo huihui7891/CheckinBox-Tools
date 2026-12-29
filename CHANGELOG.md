@@ -7,7 +7,7 @@
 
 ### 平台与体验更新
 
-- **商汤小浣熊 · 无客户端直达官网领取**（感谢 [@wxd-dev](https://github.com/wxd-dev) · [PR #14](https://github.com/SkyblueeeLabs/CheckinBox-Tools/pull/14)）：未检测到本机桌面客户端时，账号卡按钮自动切换为「去官网领取 / 打开官网」，点击直达官方领取页完成验证，不再报错要求选择客户端路径。
+- **商汤小浣熊 · 无客户端直达官网领取**（感谢 [@wxd-dev](https://github.com/wxd-dev) · [PR #14](https://github.com/skyblueeelabs/CheckinBox-Tools/pull/14)）：未检测到本机桌面客户端时，账号卡按钮自动切换为「去官网领取 / 打开官网」，点击直达官方领取页完成验证，不再报错要求选择客户端路径。
 - **WorkBuddy · 适配 5.13 / 5.14 认证域与独立登录续期**：浏览器 OAuth 授权与 token 续期切换至官方桌面端网关 `www.workbuddy.cn` 并补齐无租户头，解决新客户端发消息后短时间 401 掉线的问题；同时修复旧桌面端运行期间压制池内较新独立授权续期的边界，并放宽桌面端更新会话的采纳判定。
 - **讯飞 Loomy · 跨零点签到状态校准**：不再仅凭每日池余额 `> 0` 在 0 点误判为「今日已签」并跳过刷新；改为结合当日每日流水与服务端 `first-login` 的周期确认记录判定，跨零点后正常回到待刷新状态并在窗口内自动刷新。
 - **福利面板 · 信息去重**：移除与「支持模型」重复的免费模型静态表，各平台可用模型统一以实时读取的客户端内置目录为准。
@@ -63,14 +63,14 @@
   新平台需要本机对应客户端已登录才能「从本机导入」。
 - 启动页视觉重做只影响观感：签到请求、统计口径与账号数据逻辑未变；不适应动效可在「设置 → 外观与动效」
   关闭敲蛋仪式 / 音效或开启「减弱动效」。
-- 用着有问题，或者想让我们接入哪个平台，欢迎到 [GitHub Issues](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues) 提反馈，
+- 用着有问题，或者想让我们接入哪个平台，欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 提反馈，
   新平台与问题修复会按大家提的优先级来排。
 
 ## [0.3.7] - 2026-12-22
 
 ### 新增
 
-- **WorkBuddy → CodeBuddy CLI 登录态同步（Windows / macOS 双端，感谢 [@Aliuyanfeng](https://github.com/Aliuyanfeng) 在 [issue #10](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/10) 中提出）**：
+- **WorkBuddy → CodeBuddy CLI 登录态同步（Windows / macOS 双端，感谢 [@Aliuyanfeng](https://github.com/Aliuyanfeng) 在 [issue #10](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/10) 中提出）**：
   在 WorkBuddy「设置 → 换号」里开启开关（默认关闭）后，切换账号与后台自动续期时同步更新
   `~/.codebuddy/settings.json` 中的登录态，不影响 CLI 原有其他配置；开启时若客户端已登录会自动对齐一次。
 - **Trae CN → Trae CLI 登录态同步（Windows / macOS 双端）**：在 Trae CN「设置 → 换号」里开启开关（默认关闭）后，
@@ -82,7 +82,7 @@
 
 ### 修复与优化
 
-- **豆包积分消耗与逐包明细口径（感谢 [@1301104549](https://github.com/1301104549) 在 [issue #12](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/12) 中反馈）**：
+- **豆包积分消耗与逐包明细口径（感谢 [@1301104549](https://github.com/1301104549) 在 [issue #12](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/12) 中反馈）**：
   接入豆包逐包额度明细接口，按类型与包名分组展示各有效期批次的已用 / 总量 / 到期时间（默认展开，悬停可看精确到期时刻）；
   不再把历史已过期活动累计计入总发放，修正已消耗与剩余额度的统计一致性，并避免与月度额度窗口重复展示。
 - **WorkBuddy 后台续期可靠性**：对齐官方刷新网关与续期流程，补齐 token 与 refresh token 过期时间解析、
@@ -92,7 +92,7 @@
 
 - **macOS 应用内更新首次实测**：上版 `v0.3.6` 刚上线 macOS 应用内自动更新，本版是首次完整升级验证——
   `v0.3.6` 的 macOS 用户欢迎直接在应用内点「立即更新」体验；如遇下载、验签、重启或拦截异常，
-  欢迎到 [GitHub Issues](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues) 反馈，也可直接下载 dmg 覆盖安装。
+  欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 反馈，也可直接下载 dmg 覆盖安装。
 
 ## [0.3.6] - 2026-12-21
 
@@ -123,7 +123,7 @@
 
 ### 新增
 
-- **账号备注（社区共建）**：由 [@Qc-qingci](https://github.com/Qc-qingci) 在 [PR #8](https://github.com/SkyblueeeLabs/CheckinBox-Tools/pull/8) 中提出并实现初版——用独立对照表保存备注、
+- **账号备注（社区共建）**：由 [@Qc-qingci](https://github.com/Qc-qingci) 在 [PR #8](https://github.com/skyblueeelabs/CheckinBox-Tools/pull/8) 中提出并实现初版——用独立对照表保存备注、
   不改账号池结构，并提供卡片入口、编辑弹窗、备注作为主标题等原型交互。
   本版本由维护者在其基础上重构优化：
   - 备注独立保存到 `remarks.json`，`accounts.json` 格式保持原样；兼容旧备注文件，损坏时按空表容错；
@@ -132,7 +132,7 @@
     （次要项以标签跟在主标题旁，副行只显示 id），弹窗内实时预览效果；
   - 到期列表、换号进度、移除确认、积分明细标题等位置按主显示联动显示；
   - 补齐前后端测试，并移除 PR 中提前写入的版本号和更新说明，统一由发版流程处理。
-- **轻量模式（感谢 [@jeremy-jm](https://github.com/jeremy-jm) 在 [issue #9](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/9) 中提出）**：设置页新增独立开关（默认关闭），支持两档：
+- **轻量模式（感谢 [@jeremy-jm](https://github.com/jeremy-jm) 在 [issue #9](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/9) 中提出）**：设置页新增独立开关（默认关闭），支持两档：
   - **迷你状态窗**：显示自动签到状态、今日已签 / 总账号数、下次计划时间、未读提醒，
     提供「立即签到」「完整界面」「收起」按钮，支持最小化；
   - **完全静默**：关闭界面后销毁所有 WebView，只保留托盘和 Rust 后台进程；

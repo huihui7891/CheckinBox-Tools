@@ -2,7 +2,7 @@
 
 > 今日的赛博鸡蛋，领了嘛？
 
-![release](https://img.shields.io/github/v/release/SkyblueeeLabs/CheckinBox-Tools) ![downloads](https://img.shields.io/github/downloads/SkyblueeeLabs/CheckinBox-Tools/total) ![website](https://img.shields.io/badge/website-online-14887c) ![stars](https://img.shields.io/github/stars/SkyblueeeLabs/CheckinBox-Tools) ![stack](https://img.shields.io/badge/Tauri_2-6366f1) ![rust](https://img.shields.io/badge/Rust-stable-orange) ![react](https://img.shields.io/badge/React-18-61dafb) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078d4)
+![release](https://img.shields.io/github/v/release/skyblueeelabs/CheckinBox-Tools) ![downloads](https://img.shields.io/github/downloads/skyblueeelabs/CheckinBox-Tools/total) ![website](https://img.shields.io/badge/website-online-14887c) ![stars](https://img.shields.io/github/stars/skyblueeelabs/CheckinBox-Tools) ![stack](https://img.shields.io/badge/Tauri_2-6366f1) ![rust](https://img.shields.io/badge/Rust-stable-orange) ![react](https://img.shields.io/badge/React-18-61dafb) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078d4)
 
 **CheckinBox** 是一个 Windows / macOS 桌面工具。它把本机已登录的 AI 编程客户端接进来，每日积分收进一个窗口。
 开电脑先看蛋：能领的点一下，领完进主界面；自动签到、账号续期、换号保留聊天记录，都在后台跑。
@@ -12,7 +12,7 @@
 > **国内镜像站**：[2i6tw9xlniltg.space.mcode.cn](https://2i6tw9xlniltg.space.mcode.cn/) ——
 > 官网的静态镜像，GitHub Pages 打不开时用它看介绍和公告；安装包下载仍走下面的 Gitee / GitHub。
 >
-> **直接下载**：[GitHub Releases](https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest) ·
+> **直接下载**：[GitHub Releases](https://github.com/skyblueeelabs/CheckinBox-Tools/releases/latest) ·
 > [Gitee 国内下载](https://gitee.com/skyblueee_1024/CheckinBox-Tools/releases) ——
 > Windows 安装包、免安装便携版和 macOS 安装镜像。想从源码构建或参与开发，见[从源码构建](#从源码构建开发者)。
 >
@@ -245,7 +245,7 @@
 
 - **官网（GitHub Pages）**：<https://skyblueeelabs.github.io/CheckinBox-Tools/>
 - **国内镜像站（免代理）**：<https://2i6tw9xlniltg.space.mcode.cn/> —— 官网的静态镜像，页面内容与官网一致，下载按钮指向 Gitee
-- **最新版（GitHub Releases）**：<https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest>
+- **最新版（GitHub Releases）**：<https://github.com/skyblueeelabs/CheckinBox-Tools/releases/latest>
 - **Gitee 国内下载（免代理）**：<https://gitee.com/skyblueee_1024/CheckinBox-Tools/releases>
 
 > 镜像站和 Gitee 是两条不同的通道：**镜像站只镜像官网页面**，方便国内打开介绍 / 公告；

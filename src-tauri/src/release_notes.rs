@@ -13,11 +13,11 @@ const NOTES: &[(&str, &str)] = &[
     (
         "0.4.1",
         "涉及平台：WorkBuddy · 讯飞 Loomy · 商汤小浣熊（当前共覆盖 13 个平台）。\n\
-         新增：商汤小浣熊无客户端时支持账号卡直达官方网页领取（感谢 [@wxd-dev](https://github.com/wxd-dev) · [PR #14](https://github.com/SkyblueeeLabs/CheckinBox-Tools/pull/14)），按钮按状态显示「去官网领取 / 打开官网」。\n\
+         新增：商汤小浣熊无客户端时支持账号卡直达官方网页领取（感谢 [@wxd-dev](https://github.com/wxd-dev) · [PR #14](https://github.com/skyblueeelabs/CheckinBox-Tools/pull/14)），按钮按状态显示「去官网领取 / 打开官网」。\n\
          修复：WorkBuddy 授权与续期切换至官方桌面端网关 www.workbuddy.cn（适配 5.13 / 5.14），修复旧桌面会话压制池内独立登录续期的问题。\n\
          修复：讯飞 Loomy 跨零点不再仅凭每日池余额误显「已签到」，改为校验当日流水与服务端 first-login 周期确认记录。\n\
          优化：福利面板移除重复的免费模型静态表，可用模型统一以实时客户端目录为准。\n\
-         说明：直接覆盖安装即可，账号池、备注与历史记录都会保留；遇到问题欢迎到 [GitHub Issues](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues) 反馈。",
+         说明：直接覆盖安装即可，账号池、备注与历史记录都会保留；遇到问题欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 反馈。",
     ),
     (
         "0.4.0",
@@ -34,19 +34,19 @@ const NOTES: &[(&str, &str)] = &[
          优化：首页「7 天内到期」可折叠并记住选择，默认窗口放大到 1380 × 840；\n\
          设置页新增开源共建横幅，「历史备份」重构并默认只保留最近 30 天（自动清理，可关闭）。\n\
          说明：本次是大版本，直接覆盖安装即可，账号池、备注与历史记录都会保留。\n\
-         用着有问题、或者想让我们接入哪个平台，欢迎到 [GitHub Issues](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues) 提反馈。",
+         用着有问题、或者想让我们接入哪个平台，欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 提反馈。",
     ),
     (
         "0.3.7",
-        "新增：WorkBuddy → CodeBuddy CLI 登录态同步（Windows / macOS 双端，感谢 [@Aliuyanfeng](https://github.com/Aliuyanfeng) 提出 [issue #10](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/10)）——\n\
+        "新增：WorkBuddy → CodeBuddy CLI 登录态同步（Windows / macOS 双端，感谢 [@Aliuyanfeng](https://github.com/Aliuyanfeng) 提出 [issue #10](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/10)）——\n\
          在 WorkBuddy「设置 → 换号」开启开关后，切号与后台续期会自动同步 ~/.codebuddy/settings.json 登录态，不破坏其他 CLI 配置。\n\
          新增：Trae CN → Trae CLI 登录态同步（Windows / macOS 双端）——在 Trae CN「设置 → 换号」按需开启，切号与续期同步 ~/.trae/cli/auth.json\n\
          （说明：Trae CLI 对话目前需付费会员，免费账号同步后发起对话会提示升级权益）。\n\
          新增：按平台独立开关额度提醒——设置页「应用内提醒」可按平台关闭提醒或调整阈值，通知弹窗点「提醒设置」直达对应板块。\n\
-         修复：豆包积分消耗与逐包明细口径（感谢 [@1301104549](https://github.com/1301104549) 反馈 [issue #12](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues/12)）——\n\
+         修复：豆包积分消耗与逐包明细口径（感谢 [@1301104549](https://github.com/1301104549) 反馈 [issue #12](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/12)）——\n\
          展示有效期内各资源包明细与到期时间，不再混入已过期历史活动累计，已消耗与剩余口径一致。\n\
          优化：WorkBuddy 后台续期对齐官方网关，支持单账号单飞锁、运行期避让、401 自动重试与续期回写。\n\
-         说明：macOS 应用内更新首次实测——若你从 v0.3.6 通过应用内更新升级到本版，欢迎到 [GitHub Issues](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues) 反馈体验或异常。",
+         说明：macOS 应用内更新首次实测——若你从 v0.3.6 通过应用内更新升级到本版，欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 反馈体验或异常。",
     ),
     (
         "0.3.6",

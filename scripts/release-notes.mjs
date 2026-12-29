@@ -87,7 +87,7 @@ function buildReleaseBody(notes, ver) {
     "",
     "</details>",
     "",
-    "遇到异常或希望接入新平台，欢迎到 [GitHub Issues](https://github.com/SkyblueeeLabs/CheckinBox-Tools/issues) 提反馈。",
+    "遇到异常或希望接入新平台，欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 提反馈。",
   ].join("\n");
 }
 

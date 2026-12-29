@@ -33,7 +33,7 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5NkE0MDUyRDkwNUZDNDUKUldSRi9BWFpVa0JxdWJ5YmNtTnErTzkrU1RzcVVXS1BvQmFkVCtEVmJ6b3RCa1BFRndDcDFYUGkK",
       "endpoints": [
         "https://gitee.com/skyblueee_1024/CheckinBox-Tools/raw/update/latest-cn.json",
-        "https://github.com/SkyblueeeLabs/CheckinBox-Tools/releases/latest/download/latest.json"
+        "https://github.com/skyblueeelabs/CheckinBox-Tools/releases/latest/download/latest.json"
       ]
     }
   },
