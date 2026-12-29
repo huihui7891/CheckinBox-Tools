@@ -1343,52 +1343,7 @@ impl Provider for WorkBuddyProvider {
         if !code.is_success() {
             return Err(anyhow!("签到状态接口返回 HTTP {}", code.as_u16()));
         }
-
-        let data = body.get("data").cloned().unwrap_or_else(|| body.clone());
-        let checked = data["todayCheckedIn"]
-            .as_bool()
-            .or_else(|| data["today_checked_in"].as_bool())
-            .or_else(|| data["todayChecked"].as_bool())
-            .unwrap_or(false);
-        let active = data["active"].as_bool().unwrap_or(true);
-        let streak = data["streakDays"]
-            .as_i64()
-            .or_else(|| data["streak_days"].as_i64())
-            .unwrap_or(0);
-        let daily = data["dailyCredit"]
-            .as_i64()
-            .or_else(|| data["daily_credit"].as_i64())
-            .unwrap_or(0);
-        let bonus = data["todayCredit"]
-            .as_i64()
-            .or_else(|| data["today_credit"].as_i64())
-            .map(|c| (c - daily).max(0))
-            .unwrap_or(0);
-
-        if !active {
-            return Ok(CheckinStatus {
-                state: ClaimState::NotAvailable,
-                message: "签到活动未开启".to_string(),
-                ..Default::default()
-            });
-        }
-        Ok(if checked {
-            CheckinStatus {
-                state: ClaimState::Claimed,
-                points: daily + bonus,
-                streak_days: streak as i32,
-                message: "今日已签到".to_string(),
-                ..Default::default()
-            }
-        } else {
-            CheckinStatus {
-                state: ClaimState::Claimable,
-                points: daily + bonus,
-                streak_days: streak as i32,
-                message: format!("可签到 +{} 积分", daily + bonus),
-                ..Default::default()
-            }
-        })
+        parse_status_response(&body)
     }
 
     async fn claim(&self, account: &Account, cred: &Value) -> Result<ClaimOutcome> {
@@ -1402,24 +1357,7 @@ impl Provider for WorkBuddyProvider {
                 .unwrap_or("");
             return Err(anyhow!("签到失败 HTTP {} {msg}", code.as_u16()));
         }
-        let data = body.get("data").cloned().unwrap_or_else(|| body.clone());
-        let success = data["success"].as_bool().unwrap_or(true);
-        let credit = data["credit"]
-            .as_i64()
-            .or_else(|| data["reward"].as_i64())
-            .or_else(|| data["credit"].as_f64().map(|f| f as i64))
-            .unwrap_or(0);
-        if success {
-            Ok(ClaimOutcome::claimed(
-                credit,
-                format!("签到成功 +{credit} 积分"),
-            ))
-        } else {
-            Ok(ClaimOutcome::already(
-                credit,
-                data["message"].as_str().unwrap_or("今日已签到"),
-            ))
-        }
+        parse_claim_response(&body)
     }
 
     async fn quota(&self, account: &Account, cred: &Value) -> Result<Quota> {
@@ -1743,6 +1681,153 @@ fn group_codes(kind: &str) -> &'static [&'static str] {
         "benefit" => BENEFIT_CODES,
         "addon" => ADDON_CODES,
         _ => &[],
+    }
+}
+
+/// 解析 WorkBuddy 签到状态响应，拒绝非 JSON 与非 `0/200` 业务错误码。
+fn parse_status_response(body: &Value) -> Result<CheckinStatus> {
+    if !body.is_object() {
+        return Err(anyhow!("签到状态接口返回非 JSON 内容"));
+    }
+    if !response_ok(body) {
+        let biz_code = body.get("code").map(Value::to_string).unwrap_or_default();
+        let msg = body["message"]
+            .as_str()
+            .or_else(|| body["msg"].as_str())
+            .unwrap_or("")
+            .trim();
+        return Err(anyhow!(
+            "签到状态接口返回异常（code={biz_code}{}）",
+            if msg.is_empty() {
+                String::new()
+            } else {
+                format!(" {msg}")
+            }
+        ));
+    }
+    let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
+    let checked = data["todayCheckedIn"]
+        .as_bool()
+        .or_else(|| data["today_checked_in"].as_bool())
+        .or_else(|| data["todayChecked"].as_bool())
+        .unwrap_or(false);
+    let active = data["active"].as_bool().unwrap_or(true);
+    let streak = data["streakDays"]
+        .as_i64()
+        .or_else(|| data["streak_days"].as_i64())
+        .unwrap_or(0);
+    let daily = data["dailyCredit"]
+        .as_i64()
+        .or_else(|| data["daily_credit"].as_i64())
+        .unwrap_or(0);
+    let bonus = data["todayCredit"]
+        .as_i64()
+        .or_else(|| data["today_credit"].as_i64())
+        .map(|c| (c - daily).max(0))
+        .unwrap_or(0);
+
+    if !active {
+        return Ok(CheckinStatus {
+            state: ClaimState::NotAvailable,
+            message: "签到活动未开启".to_string(),
+            ..Default::default()
+        });
+    }
+    Ok(if checked {
+        CheckinStatus {
+            state: ClaimState::Claimed,
+            points: daily + bonus,
+            streak_days: streak as i32,
+            message: "今日已签到".to_string(),
+            ..Default::default()
+        }
+    } else {
+        CheckinStatus {
+            state: ClaimState::Claimable,
+            points: daily + bonus,
+            streak_days: streak as i32,
+            message: format!("可签到 +{} 积分", daily + bonus),
+            ..Default::default()
+        }
+    })
+}
+
+fn message_indicates_already_claimed(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("已签")
+        || msg.contains("重复签到")
+        || lower.contains("already")
+        || lower.contains("checked in")
+}
+
+/// 解析 WorkBuddy 每日签到响应：校验非 JSON 与业务 `code`，禁止把缺失确认字段的空响应误判为「签到成功 +0 积分」。
+fn parse_claim_response(body: &Value) -> Result<ClaimOutcome> {
+    if !body.is_object() {
+        return Err(anyhow!("签到接口返回非 JSON 内容"));
+    }
+    let body_msg = body["message"]
+        .as_str()
+        .or_else(|| body["msg"].as_str())
+        .unwrap_or("")
+        .trim();
+    if !response_ok(body) {
+        if !body_msg.is_empty() && message_indicates_already_claimed(body_msg) {
+            return Ok(ClaimOutcome::already(0, body_msg));
+        }
+        let biz_code = body.get("code").map(Value::to_string).unwrap_or_default();
+        return Err(anyhow!(
+            "签到失败（code={biz_code}{}）",
+            if body_msg.is_empty() {
+                String::new()
+            } else {
+                format!(" {body_msg}")
+            }
+        ));
+    }
+
+    let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
+    let credit = data["credit"]
+        .as_i64()
+        .or_else(|| data["reward"].as_i64())
+        .or_else(|| data["credit"].as_f64().map(|f| f as i64))
+        .unwrap_or(0);
+    let data_msg = data["message"]
+        .as_str()
+        .or_else(|| data["msg"].as_str())
+        .unwrap_or(body_msg)
+        .trim();
+
+    match data["success"].as_bool() {
+        Some(true) => Ok(ClaimOutcome::claimed(
+            credit,
+            format!("签到成功 +{credit} 积分"),
+        )),
+        Some(false) => {
+            if data_msg.is_empty() || message_indicates_already_claimed(data_msg) {
+                Ok(ClaimOutcome::already(
+                    credit,
+                    if data_msg.is_empty() {
+                        "今日已签到"
+                    } else {
+                        data_msg
+                    },
+                ))
+            } else {
+                Err(anyhow!("签到失败：{data_msg}"))
+            }
+        }
+        None => {
+            if credit > 0 {
+                Ok(ClaimOutcome::claimed(
+                    credit,
+                    format!("签到成功 +{credit} 积分"),
+                ))
+            } else {
+                Err(anyhow!(
+                    "签到响应缺少确认字段（未返回 success 或有效积分），请稍后刷新核对"
+                ))
+            }
+        }
     }
 }
 
@@ -2876,5 +2961,83 @@ mod tests {
                 serde_json::to_string(&st).unwrap_or_default()
             );
         }
+    }
+
+    #[test]
+    fn 签到响应校验_拒绝业务错误码与缺省空体() {
+        let ok = parse_claim_response(&json!({
+            "code": 0,
+            "data": { "success": true, "credit": 50 }
+        }))
+        .expect("标准成功响应应通过");
+        assert_eq!(ok.state, ClaimState::Claimed);
+        assert_eq!(ok.points, 50);
+        assert!(ok.message.contains("签到成功"));
+
+        let reward_only = parse_claim_response(&json!({
+            "code": 0,
+            "data": { "reward": 20 }
+        }))
+        .expect("带明确正积分的成功响应应通过");
+        assert_eq!(reward_only.state, ClaimState::Claimed);
+        assert_eq!(reward_only.points, 20);
+
+        let already = parse_claim_response(&json!({
+            "code": 0,
+            "data": { "success": false, "message": "今日已签到" }
+        }))
+        .expect("明确已签到应映射为已签到");
+        assert_eq!(already.state, ClaimState::Claimed);
+        assert_eq!(already.message, "今日已签到");
+
+        let already_by_code = parse_claim_response(&json!({
+            "code": 10002,
+            "message": "今日已签到"
+        }))
+        .expect("带已签到文案的业务码应映射为已签到");
+        assert_eq!(already_by_code.state, ClaimState::Claimed);
+        assert_eq!(already_by_code.message, "今日已签到");
+
+        let err_fail_msg = parse_claim_response(&json!({
+            "code": 0,
+            "data": { "success": false, "message": "请先登录" }
+        }))
+        .expect_err("success=false 且非已签到文案必须报错");
+        assert!(err_fail_msg.to_string().contains("请先登录"));
+
+        let err_code = parse_claim_response(&json!({
+            "code": 401,
+            "message": "token expired"
+        }))
+        .expect_err("非 0/200 业务错误码绝不能误报签到成功");
+        assert!(err_code.to_string().contains("401"));
+
+        assert!(
+            parse_claim_response(&Value::Null).is_err(),
+            "非 JSON 空响应必须报错"
+        );
+        assert!(
+            parse_claim_response(&json!({"code": 0, "data": {}})).is_err(),
+            "既无 success 又无积分的空响应绝不能默认判成签到成功"
+        );
+    }
+
+    #[test]
+    fn 签到状态响应校验_拒绝非json与业务错误码() {
+        let st = parse_status_response(&json!({
+            "code": 0,
+            "data": { "todayCheckedIn": true, "active": true, "streakDays": 3, "dailyCredit": 50 }
+        }))
+        .expect("正常状态应解析成功");
+        assert_eq!(st.state, ClaimState::Claimed);
+        assert_eq!(st.points, 50);
+
+        assert!(parse_status_response(&Value::Null).is_err());
+        let err = parse_status_response(&json!({
+            "code": 401,
+            "message": "unauthorized"
+        }))
+        .expect_err("业务错误码不能误判为可签到");
+        assert!(err.to_string().contains("401"));
     }
 }
