@@ -82,6 +82,13 @@ const STEPS: TourStep[] = [
     title: "设置与数据",
     body: "自动同步、轻量模式、账号迁移、使用说明都在设置里。引导结束后也可以随时在这里重新查看功能引导。",
   },
+  {
+    id: "credits",
+    route: "home",
+    target: ".credits-topbar-btn",
+    title: "支持与致谢",
+    body: "CheckinBox 永久免费开源、无付费墙。点击顶栏咖啡杯图标（或进入「设置 → 支持与致谢」）可以查看 PR 代码共创与为爱发电铭牌墙；如果好用，欢迎请作者喝杯咖啡。",
+  },
 ];
 
 interface Rect {

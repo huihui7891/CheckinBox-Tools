@@ -26,8 +26,9 @@ import type {
   RemarkPrimary,
   SwitchProgressStage,
 } from "./lib/types";
-import Sidebar, { SETTINGS_ID, WEB_PERKS_ID } from "./components/Sidebar";
+import Sidebar, { CREDITS_ID, SETTINGS_ID, WEB_PERKS_ID } from "./components/Sidebar";
 import WebPerksPanel from "./components/WebPerks";
+import CreditsPanel from "./components/CreditsPanel";
 import AgentGroupPanel from "./components/AgentGroupPanel";
 import AutoSwitchCountdown from "./components/AutoSwitchCountdown";
 import DashboardPanel from "./components/DashboardPanel";
@@ -95,6 +96,7 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [selected, setSelected] = useState<string>(HOME_ID);
+  const lastNonCreditsRef = useRef<string>(HOME_ID);
   const [busy, setBusy] = useState(false);
   const [switchProgress, setSwitchProgress] = useState<SwitchProgressState | null>(null);
   const [agentSettings, setAgentSettings] = useState<AgentSettingsRequest | null>(null);
@@ -235,7 +237,11 @@ export default function App() {
         storeWarningShown.current = null;
       }
       setSelected((prev) =>
-        prev === SETTINGS_ID || prev === HOME_ID || prev === WEB_PERKS_ID || ov.providers.some((p) => p.id === prev)
+        prev === SETTINGS_ID ||
+        prev === HOME_ID ||
+        prev === WEB_PERKS_ID ||
+        prev === CREDITS_ID ||
+        ov.providers.some((p) => p.id === prev)
           ? prev
           : HOME_ID
       );
@@ -1574,7 +1580,17 @@ export default function App() {
         <div className="main">
           <header className="topbar">
             <div className="brand">
-              <span className="brand-name">{selected === SETTINGS_ID ? "设置" : selected === HOME_ID ? "总览" : selected === WEB_PERKS_ID ? "网页福利" : "CheckinBox"}</span>
+              <span className="brand-name">
+                {selected === SETTINGS_ID
+                  ? "设置"
+                  : selected === HOME_ID
+                    ? "总览"
+                    : selected === WEB_PERKS_ID
+                      ? "网页福利"
+                      : selected === CREDITS_ID
+                        ? "支持与致谢"
+                        : "CheckinBox"}
+              </span>
             </div>
             {noticesButton}
           </header>
@@ -1634,6 +1650,15 @@ export default function App() {
   const inSettings = selected === SETTINGS_ID;
   const inHome = selected === HOME_ID;
   const inWebPerks = selected === WEB_PERKS_ID;
+  const inCredits = selected === CREDITS_ID;
+  const toggleCredits = () => {
+    if (selected === CREDITS_ID) {
+      setSelected(lastNonCreditsRef.current || HOME_ID);
+    } else {
+      lastNonCreditsRef.current = selected;
+      setSelected(CREDITS_ID);
+    }
+  };
   const current = groups.find((g) => g.provider.id === selected);
   const autoClaimableCount = groups
     .filter((g) => g.provider.supportsClaim)
@@ -1766,7 +1791,9 @@ export default function App() {
 
         <header className="topbar" data-tauri-drag-region>
           <div className="brand" data-tauri-drag-region>
-            <span className="brand-name">{inHome ? "总览" : inSettings ? "设置" : "CheckinBox"}</span>
+            <span className="brand-name">
+              {inHome ? "总览" : inSettings ? "设置" : inWebPerks ? "网页福利" : inCredits ? "支持与致谢" : "CheckinBox"}
+            </span>
             <span className="brand-sub">
               今日已签 <b>{checkin.claimed}</b> / {checkin.total}
               {overview.todayPoints > 0 && (
@@ -1908,10 +1935,43 @@ export default function App() {
                   : "看一眼赛博鸡蛋（启动页封面）"
               }
             >
-              <svg viewBox="0 0 120 150" fill="none" stroke="currentColor" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M60 8 C88 8 108 44 108 82 C108 116 86 142 60 142 C34 142 12 116 12 82 C12 44 32 8 60 8 Z" />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <g className="egg-anim-root">
+                  <path
+                    className="egg-whole"
+                    d="M12 3.2 C15.6 3.2 18.6 7.4 18.8 12.4 C19 17.2 16.2 21 12 21 C7.8 21 5 17.2 5.2 12.4 C5.4 7.4 8.4 3.2 12 3.2 Z"
+                  />
+                  <g className="egg-split">
+                    <circle className="egg-yolk-peek" cx="12" cy="12.2" r="2.6" />
+                    <path
+                      className="egg-shell-bot"
+                      d="M5.2 12.4 L7.4 11.1 L9.5 12.7 L12 10.8 L14.5 12.7 L16.6 11.1 L18.8 12.4 C19 17.2 16.2 21 12 21 C7.8 21 5 17.2 5.2 12.4 Z"
+                    />
+                    <path
+                      className="egg-shell-top"
+                      d="M5.2 12.4 C5.4 7.4 8.4 3.2 12 3.2 C15.6 3.2 18.6 7.4 18.8 12.4 L16.6 11.1 L14.5 12.7 L12 10.8 L9.5 12.7 L7.4 11.1 Z"
+                    />
+                  </g>
+                </g>
               </svg>
               {autoClaimableCount > 0 && <span className="cover-amber-dot" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className={`credits-topbar-btn ${inCredits ? "active" : ""}`}
+              onClick={toggleCredits}
+              aria-label="请作者喝杯咖啡 · 支持与致谢"
+              aria-pressed={inCredits}
+              title="好用就请作者喝杯咖啡 · 支持与致谢"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path className="coffee-steam s1" d="M8 7.2c-.7-1 .7-2 0-3" />
+                <path className="coffee-steam s2" d="M11.2 6.8c-.7-1 .7-2.1 0-3.2" />
+                <path className="coffee-steam s3" d="M14.4 7.2c-.7-1 .7-2 0-3" />
+                <path d="M17.5 10.2h1.4a2.3 2.3 0 0 1 0 4.6h-1.4" />
+                <path d="M4.5 10.2h13v5.4a4.6 4.6 0 0 1-4.6 4.6H9.1a4.6 4.6 0 0 1-4.6-4.6v-5.4Z" />
+                <path d="M6.5 21.8h9" />
+              </svg>
             </button>
             <button className="btn primary topbar-claim-btn" onClick={runAll} disabled={busy}>
               <span>{busy ? "签到中…" : "一键全部签到"}</span>
@@ -1986,6 +2046,8 @@ export default function App() {
           />
         ) : inWebPerks ? (
           <WebPerksPanel onOpenWebsite={openWebsite} />
+        ) : inCredits ? (
+          <CreditsPanel onOpenWebsite={openWebsite} />
         ) : current ? (
           <AgentGroupPanel
             group={current}

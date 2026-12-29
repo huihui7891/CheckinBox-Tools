@@ -3097,6 +3097,99 @@ pub async fn fetch_home_announcement() -> Result<Option<serde_json::Value>, Stri
     .await
 }
 
+/// 支持与致谢名单多源配置（与首页公告同源策略，更新 `site/credits.json` 即可热生效）。
+const CREDITS_URLS: &[(&str, bool)] = &[
+    (
+        "https://gitee.com/skyblueee_1024/CheckinBox-Tools/raw/master/site/credits.json",
+        true,
+    ),
+    (
+        "https://skyblueeelabs.github.io/CheckinBox-Tools/credits.json",
+        false,
+    ),
+    (
+        "https://2i6tw9xlniltg.space.mcode.cn/credits.json",
+        true,
+    ),
+];
+
+fn validate_credits_json(value: serde_json::Value) -> Option<serde_json::Value> {
+    let obj = value.as_object()?;
+    let contributors = obj.get("contributors")?.as_array()?;
+    let patrons = obj.get("patrons")?.as_array()?;
+    let valid_contributors = contributors.iter().all(|item| {
+        item.get("handle").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
+            && item.get("prs").and_then(|v| v.as_array()).is_some()
+    });
+    let valid_patrons = patrons.iter().all(|item| {
+        item.get("serial").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
+            && item.get("name").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
+    });
+    (valid_contributors && valid_patrons).then_some(value)
+}
+
+async fn fetch_credits_from_sources<F, Fut>(
+    sources: &[(&str, bool)],
+    mut fetcher: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnMut(&str, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+{
+    let mut last_err = None;
+    for &(url, direct) in sources {
+        match fetcher(url, direct).await {
+            Ok(value) => {
+                if let Some(parsed) = validate_credits_json(value) {
+                    return Ok(parsed);
+                }
+                last_err = Some(format!("致谢名单格式无效：{url}"));
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "致谢名单拉取失败".to_string()))
+}
+
+/// 通过 Rust 后端拉取最新「支持与致谢」名单，避开 WebView CORS 并与首页公告共用多源容灾。
+#[tauri::command]
+pub async fn fetch_credits() -> Result<serde_json::Value, String> {
+    let direct_client = crate::core::http::direct_client_builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("初始化直连客户端失败：{e}"))?;
+    let proxy_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("初始化客户端失败：{e}"))?;
+
+    fetch_credits_from_sources(CREDITS_URLS, |url, direct| {
+        let client = if direct {
+            direct_client.clone()
+        } else {
+            proxy_client.clone()
+        };
+        let url = url.to_string();
+        async move {
+            let resp = client
+                .get(&url)
+                .header(reqwest::header::CACHE_CONTROL, "no-cache")
+                .send()
+                .await
+                .map_err(|e| format!("请求 {url} 失败：{e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("请求 {url} 返回 HTTP {}", resp.status().as_u16()));
+            }
+            resp.json::<serde_json::Value>()
+                .await
+                .map_err(|e| format!("解析 {url} JSON 失败：{e}"))
+        }
+    })
+    .await
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OldInstallInfo {
@@ -7058,5 +7151,32 @@ mod tests {
         })
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn 致谢名单源顺序与回退校验() {
+        assert_eq!(CREDITS_URLS.len(), 3);
+        assert!(CREDITS_URLS[0].0.contains("gitee.com") && CREDITS_URLS[0].1);
+        assert!(CREDITS_URLS[1].0.contains("github.io") && !CREDITS_URLS[1].1);
+        assert!(CREDITS_URLS[2].0.contains("space.mcode.cn") && CREDITS_URLS[2].1);
+
+        let sources = &[("src-1", true), ("src-2", false), ("src-3", true)];
+        let got = fetch_credits_from_sources(sources, |url, _| {
+            let url = url.to_string();
+            async move {
+                match url.as_str() {
+                    "src-1" => Err("timeout".to_string()),
+                    "src-2" => Ok(json!({ "contributors": "bad" })),
+                    _ => Ok(json!({
+                        "contributors": [{ "handle": "@wxd-dev", "prs": ["#14"], "score": 100, "topic": "小浣熊", "url": "https://example.com" }],
+                        "patrons": [{ "serial": "001", "name": "同行者", "date": "2026.12", "quote": "加油" }]
+                    })),
+                }
+            }
+        })
+        .await
+        .expect("第三源合法 JSON 应成功返回");
+        assert_eq!(got["patrons"].as_array().unwrap().len(), 1);
+        assert_eq!(got["contributors"].as_array().unwrap().len(), 1);
     }
 }

@@ -287,5 +287,9 @@ describe("SettingsPanel（设置页 tab）", () => {
     expect(api.openExternal).toHaveBeenCalledWith(
       "https://github.com/skyblueeelabs/CheckinBox-Tools/issues/new"
     );
+
+    fireEvent.click(screen.getByRole("tab", { name: "支持与致谢" }));
+    expect(screen.getByText("自愿请作者喝杯咖啡")).toBeInTheDocument();
+    expect(screen.getByText("为爱发电 · 致谢铭牌")).toBeInTheDocument();
   });
 });

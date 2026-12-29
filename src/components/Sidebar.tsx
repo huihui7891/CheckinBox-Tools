@@ -42,6 +42,8 @@ interface Props {
 export const SETTINGS_ID = "__settings__";
 /** 网页福利的虚拟 id（独立入口，不是真实 provider）。 */
 export const WEB_PERKS_ID = "__web_perks__";
+/** 支持与致谢页的虚拟 id（顶栏入口，不是真实 provider）。 */
+export const CREDITS_ID = "__credits__";
 
 const CHECKINBOX_WEBSITES = [
   { label: "官网", url: "https://skyblueeelabs.github.io/CheckinBox-Tools/" },

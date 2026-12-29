@@ -8,11 +8,11 @@ describe("FeatureTour（首次启动分步高亮）", () => {
     render(<FeatureTour onClose={onClose} />);
     expect(screen.getByRole("dialog", { name: "功能引导" })).toBeInTheDocument();
     expect(screen.getByText("欢迎使用 CheckinBox")).toBeInTheDocument();
-    expect(screen.getByText("1 / 10")).toBeInTheDocument();
+    expect(screen.getByText("1 / 11")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "开始了解" }));
     expect(screen.getByText("首页总览")).toBeInTheDocument();
-    expect(screen.getByText("2 / 10")).toBeInTheDocument();
+    expect(screen.getByText("2 / 11")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByText("平台与签到卡片")).toBeInTheDocument();
@@ -78,5 +78,15 @@ describe("FeatureTour（首次启动分步高亮）", () => {
     expect(spot).not.toBeNull();
     expect(spot!.style.width).toBe("400px");
     target.remove();
+  });
+
+  it("最后一步高亮顶栏咖啡杯并引导至支持与致谢", () => {
+    render(<FeatureTour onClose={vi.fn()} />);
+    for (let i = 0; i < 10; i += 1) {
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+    }
+    expect(screen.getByText("11 / 11")).toBeInTheDocument();
+    expect(screen.getByText("支持与致谢")).toBeInTheDocument();
+    expect(screen.getByText(/咖啡杯图标/)).toBeInTheDocument();
   });
 });

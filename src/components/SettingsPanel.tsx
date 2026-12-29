@@ -7,6 +7,7 @@ import { useCoverRitual, useCoverSound } from "../lib/coverRitual";
 import TimeInput from "./TimeInput";
 import BackupPanel from "./BackupPanel";
 import TransferDialog from "./TransferDialog";
+import CreditsPanel from "./CreditsPanel";
 
 const GITHUB_REPO_URL = "https://github.com/skyblueeelabs/CheckinBox-Tools";
 const GITHUB_PR_URL = `${GITHUB_REPO_URL}/pulls`;
@@ -193,8 +194,8 @@ export default function SettingsPanel({
   const [coverRitualEnabled, setCoverRitualEnabled] = useCoverRitual();
   const [coverSoundEnabled, setCoverSoundEnabled] = useCoverSound();
 
-  /** 设置页分 tab：「常规」放同步/调度/数据说明，「历史备份」放换号聊天记录的备份管理。 */
-  const [tab, setTab] = useState<"general" | "backups">("general");
+  /** 设置页分 tab：「常规」放同步/调度/数据说明，「历史备份」放换号聊天记录管理，「支持与致谢」放赞赏与共创致谢。 */
+  const [tab, setTab] = useState<"general" | "backups" | "credits">("general");
   /** 展开的卡片（默认全收起）。允许多张同时展开。 */
   // 「说明」默认展开：里面是使用边界与风险声明，第一次打开设置就该看到
   const [openBlocks, setOpenBlocks] = useState<Set<string>>(() => new Set(["about"]));
@@ -335,6 +336,14 @@ export default function SettingsPanel({
             >
               提 Issue
             </button>
+            <button
+              type="button"
+              className={`btn small set-community-btn is-credits ${tab === "credits" ? "active" : ""}`}
+              onClick={() => setTab("credits")}
+              title="查看支持与致谢（赞赏码与代码共创）"
+            >
+              支持与致谢
+            </button>
           </div>
         </div>
 
@@ -356,6 +365,14 @@ export default function SettingsPanel({
             >
               历史备份
             </button>
+            <button
+              role="tab"
+              aria-selected={tab === "credits"}
+              className={`set-tab ${tab === "credits" ? "active" : ""}`}
+              onClick={() => setTab("credits")}
+            >
+              支持与致谢
+            </button>
           </div>
           <div className="set-header-actions">
             <button className="btn small" onClick={onSyncNow} disabled={busy || syncing}>
@@ -374,6 +391,8 @@ export default function SettingsPanel({
           retention={config.backupRetention}
           onRetentionChange={onBackupRetentionChange}
         />
+      ) : tab === "credits" ? (
+        <CreditsPanel embedded onOpenWebsite={openExternal} />
       ) : (
         <div className="set-grid">
         <div className="set-group-label">外观与系统</div>

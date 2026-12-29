@@ -89,6 +89,7 @@ pub fn run() {
             commands::patch_update_config,
             commands::check_update,
             commands::fetch_home_announcement,
+            commands::fetch_credits,
             commands::get_install_info,
             commands::set_refresh_interval,
             commands::set_ui_refresh_interval,
