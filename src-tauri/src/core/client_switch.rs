@@ -177,6 +177,34 @@ fn ensure_client_stopped(provider: &str) -> Result<()> {
     }
 }
 
+/// 解析换号会话迁移的目标账号 uid（供 `finish_switch_with_launch` 与单测复用）。
+fn resolve_chat_target_uid<'a>(
+    provider: &str,
+    cred: &'a Value,
+    account_id: &'a str,
+) -> Result<&'a str> {
+    match provider {
+        // 旧版导入的池内 ID 可能是 token 指纹，WorkBuddy 的聊天只认客户端 UID。
+        "workbuddy" => cred["uid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("账号凭据里没有 uid，无法写入 WorkBuddy 登录态")),
+        // Trae 的池内 ID 是 uid 的哈希；会话库只认 **IDE uid**（`project.user_id`），
+        // 浏览器授权首次查不到 `uid_fusion_mapping` 时会写入空串 `"ide_user_id": ""`，
+        // 必须先判空再回退到 `user_id`（统一复用 `trae::credential_uid`）。
+        "trae" => {
+            let uid = crate::providers::trae::credential_uid(cred);
+            if uid.is_empty() {
+                Err(anyhow!("Trae 账号凭据里没有 user_id，无法迁移会话"))
+            } else {
+                Ok(uid)
+            }
+        }
+        _ => Ok(account_id),
+    }
+}
+
 /// 切换客户端登录的账号 —— **第二步：同步聊天记录 → 写凭据 → 启动**。
 ///
 /// 调用前必须先 `begin_switch` 关掉客户端，并已捕获过客户端当前登录的账号。
@@ -230,23 +258,7 @@ pub fn finish_switch_with_launch(
     let chat_target_id: &str = if !chat_wanted {
         account_id
     } else {
-        match provider {
-            // 旧版导入的池内 ID 可能是 token 指纹，WorkBuddy 的聊天只认客户端 UID。
-            "workbuddy" => cred["uid"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow!("账号凭据里没有 uid，无法写入 WorkBuddy 登录态"))?,
-            // Trae 的池内 ID 是 uid 的哈希；会话库只认 **IDE uid**（`project.user_id`），
-            // 而 OAuth 凭据里的 user_id 是融合后的业务 uid —— 优先用预检阶段解析出的 ide_user_id。
-            "trae" => cred["ide_user_id"]
-                .as_str()
-                .or_else(|| cred["user_id"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow!("Trae 账号凭据里没有 user_id，无法迁移会话"))?,
-            _ => account_id,
-        }
+        resolve_chat_target_uid(provider, cred, account_id)?
     };
 
     // 来源账号必须在覆盖凭据**之前**识别（写完凭据文件，detect 读到的就是
@@ -1469,5 +1481,54 @@ mod tests {
         // detect（overview 轮询用的那条路径）与 capture 身份一致
         let detected = detect_workbuddy().expect("detect 失败");
         assert_eq!(detected.account_id, account.id);
+    }
+
+    #[test]
+    fn trae_空ide_user_id回退到user_id不阻断切号会话迁移() {
+        // 浏览器授权添加未在本机登录过的新号时，ide_user_id 会是空串 ""，必须回退到 user_id
+        let oauth_new = serde_json::json!({
+            "user_id": "biz-uid-001",
+            "ide_user_id": "",
+        });
+        assert_eq!(
+            resolve_chat_target_uid("trae", &oauth_new, "pool-hash").unwrap(),
+            "biz-uid-001"
+        );
+
+        let whitespace = serde_json::json!({
+            "user_id": "  biz-uid-002  ",
+            "ide_user_id": "   ",
+        });
+        assert_eq!(
+            resolve_chat_target_uid("trae", &whitespace, "pool-hash").unwrap(),
+            "biz-uid-002"
+        );
+
+        // 存在有效 ide_user_id 时优先使用
+        let with_ide = serde_json::json!({
+            "user_id": "biz-uid-003",
+            "ide_user_id": "ide-uid-999",
+        });
+        assert_eq!(
+            resolve_chat_target_uid("trae", &with_ide, "pool-hash").unwrap(),
+            "ide-uid-999"
+        );
+
+        // 本机导入（无 ide_user_id 键）
+        let imported = serde_json::json!({
+            "user_id": "local-uid-004",
+        });
+        assert_eq!(
+            resolve_chat_target_uid("trae", &imported, "pool-hash").unwrap(),
+            "local-uid-004"
+        );
+
+        // 两者均为空时才报错
+        let missing = serde_json::json!({
+            "user_id": "",
+            "ide_user_id": "",
+        });
+        let err = resolve_chat_target_uid("trae", &missing, "pool-hash").unwrap_err();
+        assert!(err.to_string().contains("Trae 账号凭据里没有 user_id"));
     }
 }

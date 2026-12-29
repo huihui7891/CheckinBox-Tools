@@ -96,12 +96,15 @@ pub fn derive_account_id(entry: &TransferAccount) -> String {
     if !entry.id.trim().is_empty() {
         return entry.id.clone();
     }
-    let uid = entry.credential["uid"]
-        .as_str()
-        .or_else(|| entry.credential["user_id"].as_str())
-        .or_else(|| entry.credential["ide_user_id"].as_str())
-        .unwrap_or("")
-        .trim();
+    let uid = ["uid", "user_id", "ide_user_id"]
+        .into_iter()
+        .find_map(|key| {
+            entry.credential[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
     if !uid.is_empty() {
         return match entry.provider.as_str() {
             // 与 providers/qoder.rs::account_id、providers/trae.rs::account_from_cred 保持一致
@@ -110,11 +113,14 @@ pub fn derive_account_id(entry: &TransferAccount) -> String {
             _ => uid.to_string(),
         };
     }
-    let token_hint = entry.credential["access_token"]
-        .as_str()
-        .or_else(|| entry.credential["jwt"].as_str())
-        .or_else(|| entry.credential["refresh_token"].as_str())
-        .or_else(|| entry.credential["sessionid"].as_str())
+    let token_hint = ["access_token", "jwt", "refresh_token", "sessionid"]
+        .into_iter()
+        .find_map(|key| {
+            entry.credential[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or("");
     hash_id(&format!("{}:{}:{}", entry.provider, entry.label, token_hint))
 }

@@ -6279,7 +6279,11 @@ pub fn cli_diagnose() -> Result<(), String> {
                 .unwrap_or("-");
             let uid = cred
                 .as_ref()
-                .and_then(|c| c["user_id"].as_str().or_else(|| c["ide_user_id"].as_str()))
+                .and_then(|c| {
+                    ["user_id", "ide_user_id"]
+                        .into_iter()
+                        .find_map(|k| c[k].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                })
                 .unwrap_or("-");
             let has_refresh = cred
                 .as_ref()
