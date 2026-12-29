@@ -32,28 +32,446 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod imp {
-    //! macOS：Keychain 主密钥 + AES-256-GCM。
-
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use aes_gcm::{Aes256Gcm, Nonce};
+/// macOS Keychain `/usr/bin/security` 主密钥读写逻辑。
+///
+/// 抽成平台无关的命令协议模块（`#[cfg(any(target_os = "macos", test))]`），
+/// 使 Windows 上也能通过模拟命令结果与退出码完整回归「44 不存在 / 非 44 中止 / 写入不带 -U」等不变量。
+#[cfg(any(target_os = "macos", test))]
+mod macos_keychain {
     use anyhow::{anyhow, Result};
-    use security_framework::passwords::{get_generic_password, set_generic_password};
-
-    pub const BACKEND: &str = "macOS Keychain（AES-256-GCM）";
 
     /// Keychain 条目的服务名 / 账号名。
     ///
     /// 用 bundle id 当 service，与 `tauri.conf.json` 的 identifier 一致；
-    /// 卸载重装 exe 不影响，删除条目等于让所有已存凭据作废。
-    const SERVICE: &str = "com.skyblueee.checkinbox";
-    const ACCOUNT: &str = "credential-master-key";
+    /// 卸载重装应用不影响，删除条目等于让所有已存凭据作废。
+    pub const SERVICE: &str = "com.skyblueee.checkinbox";
+    pub const ACCOUNT: &str = "credential-master-key";
+    pub const LABEL: &str = "CheckinBox 凭据主密钥";
+    pub const KEY_LEN: usize = 32;
+
+    /// `/usr/bin/security find-generic-password` 表示「条目不存在」的退出码
+    /// （对应 Security framework 的 `errSecItemNotFound`）。
+    /// 其他任何非零退出码（如 51 认证失败、钥匙串锁定等）都不是「不存在」，绝不能触发重建。
+    pub const EXIT_ITEM_NOT_FOUND: i32 = 44;
+
+    /// `/usr/bin/security` 命令执行结果（抽象出来便于单测注入模拟结果）。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CommandOutput {
+        pub exit_code: Option<i32>,
+        pub stdout: Vec<u8>,
+        pub stderr: Vec<u8>,
+    }
+
+    impl CommandOutput {
+        pub fn success(&self) -> bool {
+            self.exit_code == Some(0)
+        }
+    }
+
+    pub fn find_key_args() -> [&'static str; 6] {
+        ["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"]
+    }
+
+    /// 构造写入主密钥的 `/usr/bin/security` 参数。
+    ///
+    /// - 带 `-A`（任何应用可访问、不弹授权框）：crate 的 `set_generic_password` 把 ACL
+    ///   绑到当前二进制，重新编译后 cdhash 变了必弹授权框；`-A` 的保护级别与 Windows DPAPI
+    ///   相当（本机本用户可读，换用户/换机/只拿到 accounts.json 都解不开）。
+    /// - **刻意不带 `-U`**：绝不允许覆盖已存在的主密钥条目；若条目已存在必须失败中止，
+    ///   避免覆盖原主密钥导致 `accounts.json` 中所有旧密文永久无法解密。
+    pub fn add_key_args(hex: &str) -> [&str; 10] {
+        [
+            "add-generic-password",
+            "-A",
+            "-s",
+            SERVICE,
+            "-a",
+            ACCOUNT,
+            "-l",
+            LABEL,
+            "-w",
+            hex,
+        ]
+    }
+
+    fn format_exit_detail(output: &CommandOutput) -> String {
+        let code = match output.exit_code {
+            Some(c) => format!("退出码 {c}"),
+            None => "进程被信号终止".to_string(),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            code
+        } else {
+            format!("{code}：{stderr}")
+        }
+    }
+
+    /// 从钥匙串取出原始值；**仅当退出码为 44（`errSecItemNotFound`）时返回 `Ok(None)`**。
+    ///
+    /// 其他任何错误（钥匙串锁定、认证失败、命令启动失败等）都直接返回 `Err`，
+    /// 绝不误判为条目不存在。
+    pub fn read_raw_with<F>(run: &mut F) -> Result<Option<Vec<u8>>>
+    where
+        F: FnMut(&[&str]) -> Result<CommandOutput>,
+    {
+        let args = find_key_args();
+        let out = run(&args).map_err(|e| anyhow!("读取 Keychain 主密钥失败：{e}"))?;
+        if out.success() {
+            let mut value = out.stdout;
+            while value.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                value.pop();
+            }
+            return Ok(Some(value));
+        }
+        if out.exit_code == Some(EXIT_ITEM_NOT_FOUND) {
+            return Ok(None);
+        }
+        Err(anyhow!(
+            "读取 Keychain 主密钥失败（{}）；请确认登录钥匙串已解锁后重试，不会重新生成主密钥",
+            format_exit_detail(&out)
+        ))
+    }
+
+    /// 解析从钥匙串读出的主密钥：当前格式为 64 位 hex，同时兼容早期直接写 32 字节二进制的形态。
+    pub fn parse_key(bytes: Vec<u8>) -> Result<[u8; KEY_LEN]> {
+        if bytes.len() == KEY_LEN {
+            return Ok(bytes.as_slice().try_into().expect("长度已校验"));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| anyhow!("Keychain 里的主密钥既不是 {KEY_LEN} 字节，也不是 hex 文本"))?;
+        let text = text.trim();
+        if text.len() != KEY_LEN * 2 {
+            return Err(anyhow!(
+                "Keychain 里的 CheckinBox 主密钥长度异常（{} 字符）：\
+                 请到「钥匙串访问」删除 {SERVICE} / {ACCOUNT} 后重启应用重新生成",
+                text.len()
+            ));
+        }
+        let mut key = [0u8; KEY_LEN];
+        for (i, slot) in key.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+                .map_err(|_| anyhow!("Keychain 里的主密钥不是合法 hex"))?;
+        }
+        Ok(key)
+    }
+
+    /// 读 Keychain 里的主密钥；仅当条目明确不存在（退出码 44）时返回 `Ok(None)`。
+    pub fn read_key_with<F>(run: &mut F) -> Result<Option<[u8; KEY_LEN]>>
+    where
+        F: FnMut(&[&str]) -> Result<CommandOutput>,
+    {
+        match read_raw_with(run)? {
+            Some(bytes) => Ok(Some(parse_key(bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// 写主密钥（不带 `-U`，不回退到会覆盖已有条目的 API）。
+    pub fn write_key_with<F>(run: &mut F, key: &[u8; KEY_LEN]) -> Result<()>
+    where
+        F: FnMut(&[&str]) -> Result<CommandOutput>,
+    {
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let args = add_key_args(&hex);
+        let out = run(&args).map_err(|e| anyhow!("写入 Keychain 主密钥失败：{e}"))?;
+        if out.success() {
+            return Ok(());
+        }
+        Err(anyhow!(
+            "写入 Keychain 主密钥失败（{}）",
+            format_exit_detail(&out)
+        ))
+    }
+
+    /// 取主密钥：Keychain 里有就复用；仅确认不存在（退出码 44）时生成一把写进去；
+    /// 其他读取错误直接中止，绝不生成或写入新主密钥。
+    ///
+    /// 跨进程首次写入（理论上只有两个实例同时冷启动）以「先落地的」为准 ——
+    /// 写入不带 `-U` 不会覆盖已有条目，且写完回读一次兜底。
+    pub fn load_or_create_key_with<F, G>(mut run: F, generate_key: G) -> Result<[u8; KEY_LEN]>
+    where
+        F: FnMut(&[&str]) -> Result<CommandOutput>,
+        G: FnOnce() -> Result<[u8; KEY_LEN]>,
+    {
+        if let Some(key) = read_key_with(&mut run)? {
+            return Ok(key);
+        }
+        let key = generate_key()?;
+        write_key_with(&mut run, &key)?;
+        Ok(read_key_with(&mut run)?.unwrap_or(key))
+    }
+
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn run_security(args: &[&str]) -> Result<CommandOutput> {
+        let out = std::process::Command::new("/usr/bin/security")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| anyhow!("执行 /usr/bin/security 失败：{e}"))?;
+        Ok(CommandOutput {
+            exit_code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+
+    /// 生产入口：读写统一走 `/usr/bin/security`，保持同一个登录钥匙串作用域。
+    #[cfg(all(target_os = "macos", not(test)))]
+    pub fn load_or_create_key() -> Result<[u8; KEY_LEN]> {
+        load_or_create_key_with(run_security, || {
+            let mut key = [0u8; KEY_LEN];
+            getrandom::getrandom(&mut key).map_err(|e| anyhow!("取随机数失败：{e}"))?;
+            Ok(key)
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn to_hex(key: &[u8; KEY_LEN]) -> String {
+            key.iter().map(|b| format!("{b:02x}")).collect()
+        }
+
+        #[test]
+        fn 写入命令参数不含覆盖标志_u() {
+            let hex = to_hex(&[0xab; KEY_LEN]);
+            let args = add_key_args(&hex);
+            assert_eq!(args[0], "add-generic-password");
+            assert!(
+                !args.contains(&"-U"),
+                "写入主密钥绝不能带 -U，避免覆盖已有条目：{args:?}"
+            );
+            assert!(args.contains(&"-A"));
+            assert!(args.contains(&SERVICE));
+            assert!(args.contains(&ACCOUNT));
+            assert!(args.contains(&LABEL));
+            assert!(args.contains(&hex.as_str()));
+        }
+
+        #[test]
+        fn 退出码44视为不存在并正常完成首次创建流程() {
+            let expected_key = [0x5au8; KEY_LEN];
+            let expected_hex = to_hex(&expected_key);
+            let mut calls: Vec<Vec<String>> = Vec::new();
+            let mut stored: Option<Vec<u8>> = None;
+            let mut generated = false;
+
+            let got = load_or_create_key_with(
+                |args| {
+                    calls.push(args.iter().map(|s| s.to_string()).collect());
+                    match args.first().copied() {
+                        Some("find-generic-password") => match &stored {
+                            Some(val) => Ok(CommandOutput {
+                                exit_code: Some(0),
+                                stdout: val.clone(),
+                                stderr: Vec::new(),
+                            }),
+                            None => Ok(CommandOutput {
+                                exit_code: Some(EXIT_ITEM_NOT_FOUND),
+                                stdout: Vec::new(),
+                                stderr: b"security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n".to_vec(),
+                            }),
+                        },
+                        Some("add-generic-password") => {
+                            assert!(!args.contains(&"-U"), "写入命令不得带 -U：{args:?}");
+                            let w_idx = args
+                                .iter()
+                                .position(|&a| a == "-w")
+                                .expect("写入命令应包含 -w");
+                            let mut val = args[w_idx + 1].as_bytes().to_vec();
+                            val.push(b'\n');
+                            stored = Some(val);
+                            Ok(CommandOutput {
+                                exit_code: Some(0),
+                                stdout: Vec::new(),
+                                stderr: Vec::new(),
+                            })
+                        }
+                        other => panic!("未预期的子命令：{other:?}"),
+                    }
+                },
+                || {
+                    generated = true;
+                    Ok(expected_key)
+                },
+            )
+            .expect("首次创建主密钥应当成功");
+
+            assert!(generated, "条目不存在时应生成新主密钥");
+            assert_eq!(got, expected_key);
+            assert_eq!(calls.len(), 3, "首次创建应为 读(44) -> 写(0) -> 回读(0)");
+            assert_eq!(calls[0][0], "find-generic-password");
+            assert_eq!(calls[1][0], "add-generic-password");
+            assert!(!calls[1].iter().any(|a| a == "-U"));
+            assert!(calls[1].iter().any(|a| a == &expected_hex));
+            assert_eq!(calls[2][0], "find-generic-password");
+        }
+
+        #[test]
+        fn 非44读取错误直接中止且不生成也不写入新主密钥() {
+            let cases: &[(Option<i32>, &str)] = &[
+                (Some(51), "security: SecKeychainSearchCopyNext: User interaction is not allowed."),
+                (Some(36), "security: SecKeychainSearchCopyNext: The keychain is locked."),
+                (Some(128), "security: User canceled the operation."),
+                (Some(1), "security: generic error"),
+                (None, "killed"),
+            ];
+
+            for &(code, stderr_msg) in cases {
+                let mut calls: Vec<Vec<String>> = Vec::new();
+                let mut generated = false;
+
+                let err = load_or_create_key_with(
+                    |args| {
+                        calls.push(args.iter().map(|s| s.to_string()).collect());
+                        assert_eq!(
+                            args[0], "find-generic-password",
+                            "读取失败后不得调用写入或其他子命令：{args:?}"
+                        );
+                        Ok(CommandOutput {
+                            exit_code: code,
+                            stdout: Vec::new(),
+                            stderr: stderr_msg.as_bytes().to_vec(),
+                        })
+                    },
+                    || {
+                        generated = true;
+                        Ok([0x11; KEY_LEN])
+                    },
+                )
+                .expect_err("非 44 错误码必须报错中止");
+
+                assert!(
+                    !generated,
+                    "错误码 {code:?} 时绝不能生成新主密钥"
+                );
+                assert_eq!(
+                    calls.len(),
+                    1,
+                    "错误码 {code:?} 时只能有一次读取尝试，不能继续写入"
+                );
+                let msg = err.to_string();
+                assert!(
+                    msg.contains(stderr_msg),
+                    "报错应保留 stderr 诊断信息：{msg}"
+                );
+                if let Some(c) = code {
+                    assert!(
+                        msg.contains(&c.to_string()),
+                        "报错应包含退出码 {c}：{msg}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn 读取命令启动失败直接中止且不生成也不写入() {
+            let mut calls = 0usize;
+            let mut generated = false;
+
+            let err = load_or_create_key_with(
+                |_args| {
+                    calls += 1;
+                    Err(anyhow!("执行 /usr/bin/security 失败：No such file or directory"))
+                },
+                || {
+                    generated = true;
+                    Ok([0x22; KEY_LEN])
+                },
+            )
+            .expect_err("启动命令失败必须报错中止");
+
+            assert!(!generated);
+            assert_eq!(calls, 1);
+            assert!(err.to_string().contains("/usr/bin/security"));
+        }
+
+        #[test]
+        fn 已有主密钥直接复用不触发生成和写入() {
+            let existing = [0x3cu8; KEY_LEN];
+            let mut stdout = to_hex(&existing).into_bytes();
+            stdout.push(b'\n');
+            let mut calls = 0usize;
+            let mut generated = false;
+
+            let got = load_or_create_key_with(
+                |args| {
+                    calls += 1;
+                    assert_eq!(args[0], "find-generic-password");
+                    Ok(CommandOutput {
+                        exit_code: Some(0),
+                        stdout: stdout.clone(),
+                        stderr: Vec::new(),
+                    })
+                },
+                || {
+                    generated = true;
+                    Ok([0xff; KEY_LEN])
+                },
+            )
+            .expect("已有主密钥应直接返回");
+
+            assert!(!generated);
+            assert_eq!(calls, 1);
+            assert_eq!(got, existing);
+        }
+
+        #[test]
+        fn 写入遇到已存在条目报错且不泄露密钥明文() {
+            let key = [0x7eu8; KEY_LEN];
+            let hex = to_hex(&key);
+            let mut step = 0usize;
+
+            let err = load_or_create_key_with(
+                |args| {
+                    step += 1;
+                    if step == 1 {
+                        assert_eq!(args[0], "find-generic-password");
+                        Ok(CommandOutput {
+                            exit_code: Some(EXIT_ITEM_NOT_FOUND),
+                            stdout: Vec::new(),
+                            stderr: Vec::new(),
+                        })
+                    } else {
+                        assert_eq!(args[0], "add-generic-password");
+                        assert!(!args.contains(&"-U"));
+                        Ok(CommandOutput {
+                            exit_code: Some(45),
+                            stdout: Vec::new(),
+                            stderr: b"security: SecKeychainItemCreateFromContent: The specified item already exists in the keychain.\n".to_vec(),
+                        })
+                    }
+                },
+                || Ok(key),
+            )
+            .expect_err("写入返回 45 必须报错");
+
+            let msg = err.to_string();
+            assert!(msg.contains("45"), "报错应包含退出码 45：{msg}");
+            assert!(
+                !msg.contains(&hex),
+                "报错信息绝不能泄露主密钥 hex：{msg}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    //! macOS：Keychain 主密钥 + AES-256-GCM。
+
+    use super::macos_keychain::KEY_LEN;
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use anyhow::{anyhow, Result};
+
+    pub const BACKEND: &str = "macOS Keychain（AES-256-GCM）";
 
     /// 密文格式标记。Windows 的 DPAPI blob 不会有这个前缀，可以据此给出明确报错。
     const MARK: &[u8] = b"MC1";
     const NONCE_LEN: usize = 12;
-    const KEY_LEN: usize = 32;
     const TAG_LEN: usize = 16;
 
     /// 进程内的主密钥缓存。
@@ -76,7 +494,7 @@ mod imp {
         if let Some(key) = MASTER_KEY.get() {
             return Ok(*key);
         }
-        let key = load_or_create_key()?;
+        let key = super::macos_keychain::load_or_create_key()?;
         let _ = MASTER_KEY.set(key);
         Ok(key)
     }
@@ -101,126 +519,6 @@ mod imp {
         getrandom::getrandom(&mut key).map_err(|e| anyhow!("取随机数失败：{e}"))?;
         let _ = TEST_KEY.set(key);
         Ok(key)
-    }
-
-    /// 取主密钥：Keychain 里有就复用，没有就生成一把写进去。
-    ///
-    /// 只有生产代码用；测试走 `master_key` 的 `#[cfg(test)]` 分支。
-    ///
-    /// 跨进程首次写入（理论上只有两个实例同时冷启动）以「先落地的」为准 ——
-    /// 写完回读一次，避免两个进程各用一把。单实例插件会挡住这种情况，
-    /// 这里只是兜底。
-    #[cfg(not(test))]
-    fn load_or_create_key() -> Result<[u8; KEY_LEN]> {
-        if let Some(key) = read_key()? {
-            return Ok(key);
-        }
-        let mut key = [0u8; KEY_LEN];
-        getrandom::getrandom(&mut key).map_err(|e| anyhow!("取随机数失败：{e}"))?;
-        write_key(&key)?;
-        Ok(read_key()?.unwrap_or(key))
-    }
-
-    /// 读 Keychain 里的主密钥；条目不存在 / 当前进程无权读时 `Ok(None)`。
-    ///
-    /// 读写都用 `/usr/bin/security`，保持同一个 keychain 作用域：crate 的
-    /// `get_generic_password` 在新版 macOS 上走的是 data protection keychain，
-    /// 看不到 `security add-generic-password` 写进登录钥匙串的条目 —— 混用会陷入
-    /// 「读到空 → 再建一把 → 还是读到空」的死循环（实测卡死）。
-    ///
-    /// 值在本实现里是 64 位 hex，同时兼容早期直接写 32 字节二进制的形态。
-    #[cfg(not(test))]
-    fn read_key() -> Result<Option<[u8; KEY_LEN]>> {
-        let bytes = match read_raw() {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        if bytes.len() == KEY_LEN {
-            return Ok(Some(bytes.as_slice().try_into().expect("长度已校验")));
-        }
-        let text = String::from_utf8(bytes)
-            .map_err(|_| anyhow!("Keychain 里的主密钥既不是 {KEY_LEN} 字节，也不是 hex 文本"))?;
-        let text = text.trim();
-        if text.len() != KEY_LEN * 2 {
-            return Err(anyhow!(
-                "Keychain 里的 CheckinBox 主密钥长度异常（{} 字符）：\
-                 请到「钥匙串访问」删除 {SERVICE} / {ACCOUNT} 后重启应用重新生成",
-                text.len()
-            ));
-        }
-        let mut key = [0u8; KEY_LEN];
-        for (i, slot) in key.iter_mut().enumerate() {
-            *slot = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
-                .map_err(|_| anyhow!("Keychain 里的主密钥不是合法 hex"))?;
-        }
-        Ok(Some(key))
-    }
-
-    /// 从钥匙串取出原始值（不确定编码，交给 [`read_key`] 判断形态）。
-    #[cfg(not(test))]
-    fn read_raw() -> Result<Option<Vec<u8>>> {
-        let output = std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"])
-            .stdin(std::process::Stdio::null())
-            .output();
-        if let Ok(out) = output {
-            if out.status.success() {
-                let mut value = out.stdout;
-                while value.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
-                    value.pop();
-                }
-                return Ok(Some(value));
-            }
-            // 非零退出 = 条目不存在（未找到）。真出别的错也按「没有」处理：
-            // 调用方会重新创建，创建失败时 write_key 会如实报错。
-            return Ok(None);
-        }
-        // CLI 都起不来（极端情况）：退回 crate，读不到就当没有
-        match get_generic_password(SERVICE, ACCOUNT) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(_) => Ok(None),
-        }
-    }
-
-    /// 写主密钥。
-    ///
-    /// 优先走 `/usr/bin/security` 并带 `-A`（任何应用可访问、不弹授权框）：
-    /// crate 的 `set_generic_password` 把 ACL 绑到**当前二进制**，重新编译后 cdhash
-    /// 变了，系统就当它是「另一个应用」，读旧条目必弹框 —— 未签名的开发版会天天
-    /// 卡在这里（实测：`cargo test` / `--selftest` 直接挂死）。
-    ///
-    /// `-A` 之后的安全级别与 Windows 的 DPAPI 相当：**本机本用户可读，换用户、
-    /// 换机器、只拿到 accounts.json 都解不开**。代价是密钥作为命令行参数传给
-    /// `security`，同一台机器上 `ps` 有毫秒级可见性，且只在首次创建时发生一次。
-    #[cfg(not(test))]
-    fn write_key(key: &[u8; KEY_LEN]) -> Result<()> {
-        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-        let ok = std::process::Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-A",
-                "-s",
-                SERVICE,
-                "-a",
-                ACCOUNT,
-                "-l",
-                "CheckinBox 凭据主密钥",
-                "-w",
-                &hex,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-        if ok {
-            return Ok(());
-        }
-        // 兜底：CLI 不可用时退回 crate（ACL 绑当前二进制，重建后可能要授权一次）
-        set_generic_password(SERVICE, ACCOUNT, hex.as_bytes())
-            .map_err(|e| anyhow!("写入 Keychain 主密钥失败：{e}"))
     }
 
     fn seal(key: &[u8; KEY_LEN], plain: &[u8]) -> Result<Vec<u8>> {
