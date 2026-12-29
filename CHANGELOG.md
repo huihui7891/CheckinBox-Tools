@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.2] - 2026-12-29
+
+> **涉及平台**：`全平台网络直连` · `macOS 钥匙串` · `WorkBuddy` · `豆包`　｜　**当前覆盖**：13 个平台  
+> **如何升级**：已在用 `v0.3.6+`（Win / macOS）可直接「设置 → 软件更新」一键升级；覆盖安装同样保留账号池、备注与历史记录。
+
+### 平台与体验更新
+
+- **macOS 钥匙串 · 主密钥防覆盖与故障告警**（[Issue #16](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/16)）：读取主密钥仅在退出码 `44`（条目不存在）时走首次创建，钥匙串锁定或认证失败等错误直接中止且写入不再使用 `-U`，杜绝误覆盖原主密钥导致历史凭据无法解密的风险；同时为解密路径增加只读隔离与失败冷却/超时保护，并在界面顶栏提供明确告警与「重新读取」按钮，不再静默显示 0 个账号。
+- **全平台 · 国内接口统一强制直连**（感谢 [@nendie-baba](https://github.com/nendie-baba) · [Issue #15](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/15)）：全部 13 个国内平台的签到、余额、续期、模型查询与豆包无头浏览器签到统一绕开系统代理与代理环境变量（`.no_proxy()` / `--no-proxy-server`），并收紧连接池空闲回收至 30 秒，解决开机代理未就绪、休眠切网或开启系统全局代理导致的批量报错；软件自动更新保持独立，指定 GitHub 更新源仍可正常走代理。
+- **WorkBuddy · 签到与状态响应严格校验**（[Issue #15](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/15)）：补齐签到与状态接口的非 JSON 及业务 `code` 校验，缺失确认字段或业务失败时不再默认误报「签到成功 +0 积分」。
+- **错误诊断 · 展开网络报错根因链**：签到、刷新与派猫失败提示由笼统的 `error sending request for url` 改为展示完整错误根因（DNS / 连接被拒 / 超时 / TLS 等），便于快速定位网络问题。
+- **工程与链接整理**：统一仓库与文档中的 GitHub 链接为规范小写 `skyblueeelabs`，并精简 Windows 发布附件（聚焦便携 exe 与 NSIS 安装包）。
+
 ## [0.4.1] - 2026-12-26
 
 > **涉及平台**：`WorkBuddy` · `讯飞 Loomy` · `商汤小浣熊`　｜　**当前覆盖**：13 个平台  

@@ -11,6 +11,15 @@ use crate::notifications::{self, NoticeKind};
 /// (版本号, 说明正文)。正文按行分段展示。
 const NOTES: &[(&str, &str)] = &[
     (
+        "0.4.2",
+        "涉及平台：全平台网络直连 · macOS 钥匙串 · WorkBuddy · 豆包（当前共覆盖 13 个平台）。\n\
+         修复：macOS 钥匙串读取遇锁屏/认证异常时直接报错中止，写入去掉 -U 杜绝覆盖原主密钥（[Issue #16](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/16)），界面顶栏新增明确告警与「重新读取」入口。\n\
+         优化：全部 13 个国内平台接口与豆包无头浏览器统一强制直连，不再受系统代理或残留代理端口干扰（感谢 [@nendie-baba](https://github.com/nendie-baba) · [Issue #15](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/15)；GitHub 更新源仍独立走代理）。\n\
+         修复：WorkBuddy 签到与状态接口补齐业务码与确认字段校验，避免异常响应误报「签到成功 +0 积分」。\n\
+         优化：网络请求失败改为展示完整错误根因链（DNS / 超时 / 连接被拒 / TLS），排查更直观。\n\
+         说明：直接覆盖安装或在应用内检查更新即可，账号池、备注与历史记录都会保留；遇到问题欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 反馈。",
+    ),
+    (
         "0.4.1",
         "涉及平台：WorkBuddy · 讯飞 Loomy · 商汤小浣熊（当前共覆盖 13 个平台）。\n\
          新增：商汤小浣熊无客户端时支持账号卡直达官方网页领取（感谢 [@wxd-dev](https://github.com/wxd-dev) · [PR #14](https://github.com/skyblueeelabs/CheckinBox-Tools/pull/14)），按钮按状态显示「去官网领取 / 打开官网」。\n\
