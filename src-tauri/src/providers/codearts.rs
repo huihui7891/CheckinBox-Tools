@@ -568,11 +568,11 @@ async fn post_token_request(
     dpop: Option<&str>,
 ) -> Result<(u16, Value)> {
     let url = format!("{STS_HOST}/v1/oauth2/tokens");
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("CodeArts")
         .build()
-        .unwrap_or_default();
+        .unwrap_or_else(|_| crate::core::http::direct_client());
     // 客户端用 URLSearchParams 拼串后原样提交（字段顺序也一致），这里照抄：
     // 用 `.form()` 会由 reqwest 再补一个 Content-Type，出现重复头。
     let form = format!(
@@ -692,11 +692,11 @@ async fn refresh_cred(cred: &Value) -> Result<Value> {
         )
     };
     let (_, plugin_version) = desktop_auth_config();
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("CodeArts")
         .build()
-        .unwrap_or_default();
+        .unwrap_or_else(|_| crate::core::http::direct_client());
     let resp = http
         .post(&url)
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -1267,11 +1267,11 @@ pub struct CodeartsProvider {
 
 impl CodeartsProvider {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::core::http::direct_client_builder()
             .timeout(std::time::Duration::from_secs(20))
             .user_agent("CodeArts")
             .build()
-            .unwrap_or_default();
+            .unwrap_or_else(|_| crate::core::http::direct_client());
         Self {
             http,
             oauth_sessions: Mutex::new(HashMap::new()),
@@ -1688,7 +1688,7 @@ impl Provider for CodeartsProvider {
 pub async fn fetch_models_payload(account: &Account, cred: &Value) -> Result<Value> {
     const FALLBACK_CODEAGENT_ID: &str = "a8bcb36232554267a5142361cc25a393";
     let session = ensure_session(account, cred).await?;
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(20))
         .user_agent("CodeArts")
         .build()?;

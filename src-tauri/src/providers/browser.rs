@@ -76,12 +76,21 @@ pub fn terminate_browser(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-pub fn spawn_headless_browser(
+const PROXY_ENV_VARS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+fn build_headless_browser_command(
     exe: &Path,
     profile: &Path,
     port: u16,
     user_agent: &str,
-) -> Result<std::process::Child> {
+) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
     cmd.args([
         "--headless=new",
@@ -89,6 +98,7 @@ pub fn spawn_headless_browser(
         &format!("--user-data-dir={}", profile.display()),
         "--no-first-run",
         "--no-default-browser-check",
+        "--no-proxy-server",
         "--disable-gpu",
         "--window-size=1280,900",
         &format!("--user-agent={user_agent}"),
@@ -97,12 +107,26 @@ pub fn spawn_headless_browser(
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null());
+    for key in PROXY_ENV_VARS {
+        cmd.env_remove(key);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    cmd.spawn().map_err(|e| anyhow!("启动无头浏览器失败：{e}"))
+    cmd
+}
+
+pub fn spawn_headless_browser(
+    exe: &Path,
+    profile: &Path,
+    port: u16,
+    user_agent: &str,
+) -> Result<std::process::Child> {
+    build_headless_browser_command(exe, profile, port, user_agent)
+        .spawn()
+        .map_err(|e| anyhow!("启动无头浏览器失败：{e}"))
 }
 
 pub struct CdpClient {
@@ -191,11 +215,10 @@ impl CdpClient {
 }
 
 pub async fn wait_devtools_ws(port: u16) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let client = crate::core::http::direct_client_builder()
         .timeout(Duration::from_secs(2))
         .build()
-        .unwrap_or_default();
+        .unwrap_or_else(|_| crate::core::http::direct_client());
     for _ in 0..80 {
         if let Ok(resp) = client
             .get(format!("http://127.0.0.1:{port}/json/list"))
@@ -234,4 +257,41 @@ pub fn parse_cookie_header(cookie: &str) -> Vec<(String, String)> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_browser_disables_proxy() {
+        let cmd = build_headless_browser_command(
+            Path::new("chrome"),
+            Path::new("profile"),
+            9222,
+            "TestUA",
+        );
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter().any(|a| a == "--no-proxy-server"),
+            "无头浏览器启动参数应包含 --no-proxy-server：{args:?}"
+        );
+
+        let removed_envs: Vec<_> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.is_none().then(|| k.to_string_lossy().into_owned()))
+            .collect();
+        assert!(PROXY_ENV_VARS.contains(&"HTTP_PROXY") && PROXY_ENV_VARS.contains(&"http_proxy"));
+        assert!(PROXY_ENV_VARS.contains(&"HTTPS_PROXY") && PROXY_ENV_VARS.contains(&"https_proxy"));
+        assert!(PROXY_ENV_VARS.contains(&"ALL_PROXY") && PROXY_ENV_VARS.contains(&"all_proxy"));
+        for key in PROXY_ENV_VARS {
+            assert!(
+                removed_envs.iter().any(|k| k.eq_ignore_ascii_case(key)),
+                "无头浏览器子进程应移除代理环境变量 {key}：{removed_envs:?}"
+            );
+        }
+    }
 }

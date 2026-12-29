@@ -69,11 +69,11 @@ pub struct QoderProvider {
 
 impl QoderProvider {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::core::http::direct_client_builder()
             .timeout(std::time::Duration::from_secs(25))
             .user_agent(SASH_USER_AGENT)
             .build()
-            .unwrap_or_default();
+            .unwrap_or_else(|_| crate::core::http::direct_client());
         Self { http }
     }
 
@@ -1174,7 +1174,7 @@ pub async fn fetch_free_models() -> Result<Vec<FreeModel>> {
 }
 
 async fn fetch_free_models_uncached() -> Result<Vec<FreeModel>> {
-    let client = reqwest::Client::builder()
+    let client = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(25))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
         .build()?;

@@ -145,7 +145,7 @@ pub async fn fetch_models_payload(cred: &Value) -> Result<Value> {
         .or_else(|| cred["enterprise_id"].as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("personal");
-    let client = reqwest::Client::builder()
+    let client = crate::core::http::direct_client_builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -213,11 +213,11 @@ pub struct WorkBuddyProvider {
 
 impl WorkBuddyProvider {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::core::http::direct_client_builder()
             .timeout(std::time::Duration::from_secs(20))
             .user_agent(USER_AGENT)
             .build()
-            .unwrap_or_default();
+            .unwrap_or_else(|_| crate::core::http::direct_client());
         Self { http }
     }
 
@@ -1338,7 +1338,7 @@ impl Provider for WorkBuddyProvider {
             _ => self
                 .post_json_auth(STATUS_PATH_FALLBACK, account, cred, json!({}))
                 .await
-                .map_err(|e| anyhow!("签到状态接口请求失败：{e}"))?,
+                .map_err(|e| anyhow!("签到状态接口请求失败：{e:#}"))?,
         };
         if !code.is_success() {
             return Err(anyhow!("签到状态接口返回 HTTP {}", code.as_u16()));

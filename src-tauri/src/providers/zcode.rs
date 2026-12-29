@@ -851,11 +851,11 @@ pub struct ZcodeProvider {
 
 impl ZcodeProvider {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::core::http::direct_client_builder()
             .timeout(std::time::Duration::from_secs(20))
             .user_agent(format!("ZCode/{APP_VERSION}"))
             .build()
-            .unwrap_or_default();
+            .unwrap_or_else(|_| crate::core::http::direct_client());
         Self { http }
     }
 

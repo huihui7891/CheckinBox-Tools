@@ -79,11 +79,11 @@ impl DumateProvider {
     pub fn new() -> Self {
         // 不自动跟随 302：登录态失效会跳到 HTML 登录页，且轮换 Cookie 需要通过
         // Set-Cookie 头显式合并后重试。
-        let http = reqwest::Client::builder()
+        let http = crate::core::http::direct_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()
-            .unwrap_or_default();
+            .unwrap_or_else(|_| crate::core::http::direct_client());
         Self { http }
     }
 

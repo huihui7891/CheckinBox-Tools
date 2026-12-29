@@ -1055,7 +1055,7 @@ pub async fn fetch_qwenwork_models(cred: &Value) -> Result<PlatformModelsResult>
         .map(str::trim)
         .filter(|s| *s == "https://gateway.qwenwork.cn" || *s == "https://gateway.qwenwork.ai")
         .unwrap_or("https://gateway.qwenwork.cn");
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("qoderwork/2.8.0")
         .build()?;
@@ -1151,7 +1151,7 @@ pub fn parse_qwenwork_chat_modes(body: &Value) -> Vec<ClientModel> {
 
 pub async fn fetch_doubao_models(cred: &Value) -> Result<PlatformModelsResult> {
     let cookie = crate::providers::doubao::cookie_header_from_cred(cred)?;
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.33.3")
         .build()?;
@@ -1558,7 +1558,7 @@ pub async fn fetch_qoder_models(cred: &Value) -> Result<PlatformModelsResult> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Qoder CN 账号缺少访问令牌"))?;
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("Qoder")
         .build()?;
@@ -1705,7 +1705,7 @@ pub async fn fetch_miaoshou_models(
     cred: &Value,
 ) -> Result<PlatformModelsResult> {
     let (token, uid) = crate::providers::miaoshou::MiaoshouProvider::current_token_and_uid(account, cred)?;
-    let http = reqwest::Client::builder()
+    let http = crate::core::http::direct_client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("CatPaw")
         .build()?;
@@ -2435,7 +2435,7 @@ provider:
         if let Ok(found) = qoder.discover().await {
             if let Some((_, cred)) = found.first() {
                 if let Some(token) = cred["access_token"].as_str() {
-                    let http = reqwest::Client::builder()
+                    let http = crate::core::http::direct_client_builder()
                         .timeout(std::time::Duration::from_secs(15))
                         .user_agent("Qoder")
                         .build()

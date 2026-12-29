@@ -940,11 +940,10 @@ pub struct DoubaoProvider {
 impl DoubaoProvider {
     pub fn new() -> Self {
         // 国内域名直连，避免系统代理导致 TLS 握手超时（与 DoubaoWork-Daily trust_env=False 一致）
-        let http = reqwest::Client::builder()
-            .no_proxy()
+        let http = crate::core::http::direct_client_builder()
             .timeout(Duration::from_secs(20))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| crate::core::http::direct_client());
         Self { http }
     }
 

@@ -602,13 +602,13 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
 
             let (status, error) = match provider.status(&account, &cred).await {
                 Ok(s) => (Some(s), None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(e) => (None, Some(crate::core::http::format_error_chain(&e))),
             };
 
             // 积分与签到是两个独立请求：积分失败不影响签到状态展示
             let (quota, quota_error) = match provider.quota(&account, &cred).await {
                 Ok(q) => (Some(q), None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(e) => (None, Some(crate::core::http::format_error_chain(&e))),
             };
 
             Fetched {
@@ -1138,7 +1138,7 @@ pub async fn refresh_quota(
     let quota = provider
         .quota(&account, &cred)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::core::http::format_error_chain(&e))?;
     // 用户主动刷新看到的最新积分也应该进趋势图，否则曲线和界面显示对不上
     let _ = quota_history::append(&quota_history::QuotaSnapshot::new(
         &account.provider,
@@ -1195,7 +1195,7 @@ pub async fn workbuddy_credit_packages(
         .workbuddy
         .credit_packages(&account, &cred, &kind, expired, page)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::core::http::format_error_chain(&e))
 }
 
 /// WorkBuddy 近 30 天消耗明细（最近 5 条）。
@@ -1218,7 +1218,7 @@ pub async fn workbuddy_credit_usage(
         .workbuddy
         .credit_usage(&account, &cred)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::core::http::format_error_chain(&e))
 }
 
 /// 界面上的本机导入读取客户端。WorkBuddy 的 Cockpit 账号库只用于批量导入。
@@ -5227,7 +5227,7 @@ async fn run_checkin(
                 label: account.label.clone(),
                 status: "failed".into(),
                 points: 0,
-                message: e.to_string(),
+                message: crate::core::http::format_error_chain(&e),
             };
         }
     };
@@ -5273,7 +5273,7 @@ async fn run_checkin(
                 label: account.label.clone(),
                 status: "failed".into(),
                 points: 0,
-                message: e.to_string(),
+                message: crate::core::http::format_error_chain(&e),
             };
         }
     };
@@ -6255,7 +6255,7 @@ pub fn cli_check_accounts() -> Result<(), String> {
                     "  签到：{:?}（{} 分）{}",
                     status.state, status.points, status.message
                 ),
-                Err(e) => println!("  签到：失败 —— {e}"),
+                Err(e) => println!("  签到：失败 —— {e:#}"),
             }
             match provider.quota(&account, &cred).await {
                 Ok(quota) => println!(
@@ -6269,7 +6269,7 @@ pub fn cli_check_accounts() -> Result<(), String> {
                         format!("（{}）", quota.message)
                     }
                 ),
-                Err(e) => println!("  额度：失败 —— {e}"),
+                Err(e) => println!("  额度：失败 —— {e:#}"),
             }
             println!();
         }

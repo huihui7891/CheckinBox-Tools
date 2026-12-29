@@ -504,7 +504,7 @@ pub async fn sync_account(
         },
         Err(err) => {
             return (
-                make_error_state(&account.id, prior, now_ms, &format!("查询派猫状态失败：{err}")),
+                make_error_state(&account.id, prior, now_ms, &format!("查询派猫状态失败：{err:#}")),
                 stats,
             );
         }
@@ -570,7 +570,7 @@ pub async fn sync_account(
             }
             Err(err) => {
                 return (
-                    make_error_state(&account.id, prior, now_ms, &format!("领取派猫奖励失败：{err}")),
+                    make_error_state(&account.id, prior, now_ms, &format!("领取派猫奖励失败：{err:#}")),
                     stats,
                 );
             }
@@ -737,7 +737,7 @@ async fn try_depart_account(
                     &account.id,
                     prior,
                     now_ms,
-                    &format!("获取旅行地点失败：{err}"),
+                    &format!("获取旅行地点失败：{err:#}"),
                 ),
                 None,
             );
@@ -908,7 +908,7 @@ async fn try_depart_account(
             }
             Err(err) => {
                 return (
-                    make_error_state(&account.id, prior, now_ms, &format!("派出失败：{err}")),
+                    make_error_state(&account.id, prior, now_ms, &format!("派出失败：{err:#}")),
                     None,
                 );
             }

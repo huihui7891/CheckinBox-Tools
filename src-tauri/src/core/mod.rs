@@ -13,6 +13,7 @@ pub mod client_backup;
 pub mod client_switch;
 pub mod config;
 pub mod dpapi;
+pub mod http;
 pub mod launcher;
 pub mod logging;
 pub mod models;
