@@ -619,4 +619,31 @@ describe("桌面窗口", () => {
       url: "https://xiaohuanxiong.com/work/home",
     });
   });
+
+  it("账号凭据解密失败时顶部常驻告警条，解锁后点重新读取可恢复并消失", async () => {
+    let locked = true;
+    const warningText =
+      "账号池中全部 18 个账号凭据暂无法解密（读取 Keychain 主密钥失败（退出码 51））；账号文件未被改动，请解除限制后点「重新读取」或重启应用";
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      switch (command) {
+        case "overview":
+          return locked ? { ...overview, storeWarning: warningText } : overview;
+        case "get_config":
+          return config;
+        case "autostart_enabled":
+          return false;
+        default:
+          return [];
+      }
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /进入 CheckinBox/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("全部 18 个账号凭据暂无法解密");
+
+    locked = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "重新读取" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
 });

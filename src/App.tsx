@@ -226,9 +226,13 @@ export default function App() {
       setOverview(ov);
       setConfig(cfg);
       loaded.current = true;
-      if (ov.storeWarning && ov.storeWarning !== storeWarningShown.current) {
-        storeWarningShown.current = ov.storeWarning;
-        pushToast("warn", ov.storeWarning);
+      if (ov.storeWarning) {
+        if (ov.storeWarning !== storeWarningShown.current) {
+          storeWarningShown.current = ov.storeWarning;
+          pushToast("warn", ov.storeWarning);
+        }
+      } else {
+        storeWarningShown.current = null;
       }
       setSelected((prev) =>
         prev === SETTINGS_ID || prev === HOME_ID || prev === WEB_PERKS_ID || ov.providers.some((p) => p.id === prev)
@@ -1917,6 +1921,20 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {overview.storeWarning && (
+          <div className="store-warning-banner" role="alert">
+            <span className="store-warning-text">{overview.storeWarning}</span>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => void refresh()}
+              disabled={busy}
+            >
+              重新读取
+            </button>
+          </div>
+        )}
 
         {inHome ? (
           <DashboardPanel

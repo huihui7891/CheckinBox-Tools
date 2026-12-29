@@ -560,14 +560,25 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
         quota_error: Option<String>,
     }
     let mut fetch_tasks = Vec::new();
-    for account in store.list() {
+    let stored_accounts = store.list();
+    let total_stored = stored_accounts.len();
+    let mut decrypt_failed = 0usize;
+    let mut decrypt_error_sample: Option<String> = None;
+    for account in stored_accounts {
         let Some(provider) = state.provider(&account.provider) else {
             continue;
         };
         let cred = match store.credential(&account.provider, &account.id) {
             Ok(c) => c,
-            // 单个账号凭据损坏不应让整个界面空白：跳过它，其余照常展示
-            Err(_) => continue,
+            // 单个账号凭据损坏不应让整个界面空白：跳过它，其余照常展示；
+            // 同时汇总解密错误，避免钥匙串锁定等全局故障时界面静默清空却无提示。
+            Err(err) => {
+                decrypt_failed += 1;
+                if decrypt_error_sample.is_none() {
+                    decrypt_error_sample = Some(err.to_string());
+                }
+                continue;
+            }
         };
         // 当前登录的捕获客户端最新 token；非当前登录的临过期自动刷新（内部落盘）
         let cred = ensure_fresh_cred(&state, &account, &cred).await;
@@ -924,6 +935,13 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
         });
     }
 
+    let store_warning = compose_store_warning(
+        state.store_warning.as_deref(),
+        decrypt_failed,
+        total_stored,
+        decrypt_error_sample.as_deref(),
+    );
+
     Ok(Overview {
         total_count: accounts.len(),
         claimed_count,
@@ -935,8 +953,44 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
         agents: agents_view,
         plans,
         data_dir,
-        store_warning: state.store_warning.clone(),
+        store_warning,
     })
+}
+
+/// 合成展示给用户的账号池告警：兼顾启动解析失败与运行时凭据解密失败（如钥匙串锁定）。
+fn compose_store_warning(
+    base_warning: Option<&str>,
+    decrypt_failed: usize,
+    total_stored: usize,
+    sample_error: Option<&str>,
+) -> Option<String> {
+    let decrypt_warning = if decrypt_failed > 0 {
+        let detail = sample_error
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("凭据解密失败");
+        if total_stored > 0 && decrypt_failed >= total_stored {
+            Some(format!(
+                "账号池中全部 {decrypt_failed} 个账号凭据暂无法解密（{detail}）；账号文件未被改动，请解除限制后点「重新读取」或重启应用"
+            ))
+        } else {
+            Some(format!(
+                "账号池中有 {decrypt_failed}/{total_stored} 个账号凭据无法解密（{detail}），已跳过展示；原数据未被改动"
+            ))
+        }
+    } else {
+        None
+    };
+
+    match (
+        base_warning.map(str::trim).filter(|s| !s.is_empty()),
+        decrypt_warning,
+    ) {
+        (Some(base), Some(dec)) => Some(format!("{base}；{dec}")),
+        (Some(base), None) => Some(base.to_string()),
+        (None, Some(dec)) => Some(dec),
+        (None, None) => None,
+    }
 }
 
 /// 对单个账号执行签到。
@@ -6155,17 +6209,34 @@ pub fn cli_check_accounts() -> Result<(), String> {
         if let Some(warning) = &state.store_warning {
             println!("注意：{warning}\n");
         }
-        let snapshot: Vec<(crate::core::provider::Account, serde_json::Value)> = {
+        let (snapshot, decrypt_failed, decrypt_error): (
+            Vec<(crate::core::provider::Account, serde_json::Value)>,
+            usize,
+            Option<String>,
+        ) = {
             let store = state.store.lock().unwrap();
-            store
-                .list()
-                .into_iter()
-                .filter_map(|account| {
-                    let cred = store.credential(&account.provider, &account.id).ok()?;
-                    Some((account, cred))
-                })
-                .collect()
+            let mut ok_list = Vec::new();
+            let mut failed = 0usize;
+            let mut sample = None;
+            for account in store.list() {
+                match store.credential(&account.provider, &account.id) {
+                    Ok(cred) => ok_list.push((account, cred)),
+                    Err(err) => {
+                        failed += 1;
+                        if sample.is_none() {
+                            sample = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            (ok_list, failed, sample)
         };
+        if decrypt_failed > 0 {
+            println!(
+                "注意：有 {decrypt_failed} 个账号凭据无法解密（{}）\n",
+                decrypt_error.as_deref().unwrap_or("凭据解密失败")
+            );
+        }
         println!("账号池 {} 条，只读探测（不领取）\n", snapshot.len());
 
         for (account, cred) in snapshot {
@@ -6861,5 +6932,30 @@ mod tests {
             .all(|g| g.expire_at_ms - g.granted_at_ms == 30 * 86_400_000));
         assert_eq!(qoder_valid_days("签到成功 +100 Credits，15 天有效"), 15);
         assert_eq!(qoder_valid_days("没有有效期信息"), 30);
+    }
+
+    #[test]
+    fn 账号池凭据解密失败会合成为明确告警且保留原始诊断() {
+        assert_eq!(compose_store_warning(None, 0, 18, None), None);
+        assert_eq!(
+            compose_store_warning(Some("文件损坏已备份"), 0, 0, None).as_deref(),
+            Some("文件损坏已备份")
+        );
+
+        let all_locked = compose_store_warning(
+            None,
+            21,
+            21,
+            Some("读取 Keychain 主密钥失败（退出码 51）"),
+        )
+        .expect("全部解密失败应返回明确提示");
+        assert!(all_locked.contains("全部 21 个账号"));
+        assert!(all_locked.contains("退出码 51"));
+        assert!(all_locked.contains("重新读取"));
+
+        let partial = compose_store_warning(None, 2, 18, Some("AES-GCM 解密失败"))
+            .expect("部分解密失败应提示跳过数量");
+        assert!(partial.contains("2/18"));
+        assert!(partial.contains("AES-GCM 解密失败"));
     }
 }
