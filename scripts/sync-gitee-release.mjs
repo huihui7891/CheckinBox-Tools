@@ -18,7 +18,9 @@ import path from "node:path";
 
 const API = "https://gitee.com/api/v5";
 const API_TIMEOUT_MS = 30_000;
-const UPLOAD_TIMEOUT_MS = 120_000;
+// GitHub 海外 runner 往 Gitee 传 5–10 MB 二进制实测常需 2.5–4.5 分钟（v0.4.1 实测 143s–264s），
+// 120s 会把正常慢传直接掐断，放宽到 10 分钟避免误杀。
+const UPLOAD_TIMEOUT_MS = 600_000;
 const RETRY_DELAYS_MS = [3_000, 8_000];
 
 class HttpError extends Error {
