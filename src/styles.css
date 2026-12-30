@@ -616,9 +616,10 @@ button:disabled {
 }
 .sidebar-websites {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 4px 12px;
+  gap: 4px 10px;
 }
 .sidebar-websites .link {
   font-size: 11.5px;
@@ -627,6 +628,12 @@ button:disabled {
 }
 .sidebar-websites .link:hover {
   color: var(--text);
+}
+.sidebar-github-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 .settings-mark {
   width: 38px;

@@ -86,6 +86,7 @@ describe("桌面窗口", () => {
     fireEvent.click(await screen.findByRole("button", { name: /进入 CheckinBox/ }));
     const websites = within(await screen.findByRole("group", { name: "CheckinBox 网站" }));
     for (const [name, url] of [
+      ["GitHub 仓库", "https://github.com/skyblueeelabs/CheckinBox-Tools"],
       ["官网", "https://skyblueeelabs.github.io/CheckinBox-Tools/"],
       ["镜像站", "https://2i6tw9xlniltg.space.mcode.cn/"],
     ]) {
