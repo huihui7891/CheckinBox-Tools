@@ -1658,8 +1658,13 @@ mod tests {
     #[test]
     fn derive_device_id_is_deterministic_and_formatted() {
         let id = derive_device_id("dumate-acc-1");
-        assert!(id.starts_with("1|windows."));
-        let prefix_len = "1|windows.".len();
+        let expected_prefix = match std::env::consts::OS {
+            "macos" => "1|darwin.",
+            "windows" => "1|windows.",
+            _ => "1|linux.",
+        };
+        assert!(id.starts_with(expected_prefix), "actual id: {id}");
+        let prefix_len = expected_prefix.len();
         assert_eq!(id.len(), prefix_len + 64);
         assert!(id[prefix_len..].bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(id, derive_device_id("dumate-acc-1"));

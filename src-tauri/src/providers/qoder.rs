@@ -1345,12 +1345,13 @@ mod tests {
     }
     use chrono::TimeZone;
 
-    /// 构造一个本地时间点。
+    /// 构造一个北京时间（UTC+8）时间点并转成 `Local`，保证在 UTC 等非东八区 CI runner 上口径一致。
     fn at(y: i32, m: u32, d: u32, hh: u32, mm: u32) -> chrono::DateTime<chrono::Local> {
-        chrono::Local
+        beijing_offset()
             .with_ymd_and_hms(y, m, d, hh, mm, 0)
             .single()
-            .expect("本地时间不唯一（夏令时重叠）")
+            .expect("北京时间有效")
+            .with_timezone(&chrono::Local)
     }
 
     /// 一条每日积分活动行。`start` 为该周期起点的时间戳。
