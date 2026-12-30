@@ -2,6 +2,7 @@
   "name": "checkinbox",
   "private": true,
   "version": "0.4.2",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "description": "聚合 AI 编程工具每日签到",
   "scripts": {

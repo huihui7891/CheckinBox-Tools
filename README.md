@@ -2,7 +2,7 @@
 
 > 今日的赛博鸡蛋，领了嘛？
 
-![release](https://img.shields.io/github/v/release/skyblueeelabs/CheckinBox-Tools) ![downloads](https://img.shields.io/github/downloads/skyblueeelabs/CheckinBox-Tools/total) ![website](https://img.shields.io/badge/website-online-14887c) ![stars](https://img.shields.io/github/stars/skyblueeelabs/CheckinBox-Tools) ![stack](https://img.shields.io/badge/Tauri_2-6366f1) ![rust](https://img.shields.io/badge/Rust-stable-orange) ![react](https://img.shields.io/badge/React-18-61dafb) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078d4)
+![release](https://img.shields.io/github/v/release/skyblueeelabs/CheckinBox-Tools) ![downloads](https://img.shields.io/github/downloads/skyblueeelabs/CheckinBox-Tools/total) ![license](https://img.shields.io/github/license/skyblueeelabs/CheckinBox-Tools) ![website](https://img.shields.io/badge/website-online-14887c) ![stars](https://img.shields.io/github/stars/skyblueeelabs/CheckinBox-Tools) ![stack](https://img.shields.io/badge/Tauri_2-6366f1) ![rust](https://img.shields.io/badge/Rust-stable-orange) ![react](https://img.shields.io/badge/React-18-61dafb) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078d4)
 
 **CheckinBox** 是一个 Windows / macOS 桌面工具。它把本机已登录的 AI 编程客户端接进来，每日积分收进一个窗口。
 开电脑先看蛋：能领的点一下，领完进主界面；自动签到、账号续期、换号保留聊天记录，都在后台跑。
@@ -567,8 +567,16 @@ docs/
 ## 免责声明
 
 调用的是各客户端的**非公开内部接口**，归各厂商所有，可能随时变更或下线。
-本项目与各厂商无任何隶属、授权或合作关系，仅供个人学习自用，禁止商业用途。
-使用前请自行评估并遵守相关服务条款与法律法规，风险由使用者承担。
+本项目与各厂商无任何隶属、授权或合作关系，仅作个人学习与交流使用；使用前请自行评估并遵守相关服务条款与法律法规，风险由使用者承担。
+
+## 开源协议
+
+Copyright (C) 2026 [skyblueeelabs](https://github.com/skyblueeelabs/CheckinBox-Tools)
+
+本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 开源：
+
+- 任何对本项目的修改、二次分发或作为网络服务对外提供，均必须同步以 **GNU AGPL-3.0** 协议公开完整源代码，并保留原始版权声明与协议文本（严禁闭源套皮或移除版权标识）。
+- 依据 AGPL-3.0 第 7 条，衍生版本不得使用 `CheckinBox` 官方名称、标识或宣称获得原作者背书，且须在显著位置注明修改来源。
 
 ## 致谢
 
