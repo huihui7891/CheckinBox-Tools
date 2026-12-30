@@ -12,16 +12,17 @@
 /// 读钥匙串里的通用密码（`security find-generic-password -w`）。
 ///
 /// `service` 是钥匙串服务名；`account` 给了就按账号精确匹配（ZCode 用它区分
-/// 不同安装路径）。读不到 / 被拒绝返回 None。
+/// 不同安装路径）。复用 `platform::crypto` 的有界超时执行器，防止钥匙串锁定
+/// 或授权弹窗无人响应时永久挂死。读不到 / 被拒绝 / 超时返回 None。
 #[cfg(target_os = "macos")]
 pub fn keychain_password(service: &str, account: Option<&str>) -> Option<String> {
-    let mut command = std::process::Command::new("/usr/bin/security");
-    command.args(["find-generic-password", "-w", "-s", service]);
+    let mut args = vec!["find-generic-password", "-w", "-s", service];
     if let Some(account) = account {
-        command.args(["-a", account]);
+        args.push("-a");
+        args.push(account);
     }
-    let output = command.output().ok()?;
-    if !output.status.success() {
+    let output = super::crypto::macos_keychain::run_security(&args).ok()?;
+    if !output.success() {
         return None;
     }
     let text = String::from_utf8(output.stdout).ok()?;

@@ -658,11 +658,18 @@ fn switch_minimax(cred: &Value) -> Result<WrittenLogin> {
             None
         }
     };
+    let prev_auth_bytes = std::fs::read(&path).ok();
     atomic_write(&path, serde_json::to_string_pretty(&out)?.as_bytes())?;
-    atomic_write(
+    if let Err(err) = atomic_write(
         &state_path,
         serde_json::to_string_pretty(&new_state)?.as_bytes(),
-    )?;
+    ) {
+        // 回滚 auth.json，避免两个文件分属不同 generation 导致客户端踢回登录页
+        if let Some(prev) = prev_auth_bytes {
+            let _ = atomic_write(&path, &prev);
+        }
+        return Err(err);
+    }
 
     Ok(WrittenLogin {
         backup,

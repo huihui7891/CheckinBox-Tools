@@ -62,10 +62,13 @@ impl AccountStore {
         let mut store = Self::load_from(&accounts_file())?;
         // Trae 身份迁移换了账号 id：备注对照表跟着改键，避免备注变成孤儿
         if !store.migrated_ids.is_empty() {
-            let mut remarks = crate::core::remark_store::RemarkStore::load();
-            for (old_id, new_id) in std::mem::take(&mut store.migrated_ids) {
-                let _ = remarks.rename("trae", &old_id, &new_id);
-            }
+            let migrated = std::mem::take(&mut store.migrated_ids);
+            let _ = crate::core::remark_store::RemarkStore::update(|remarks| {
+                for (old_id, new_id) in migrated {
+                    let _ = remarks.rename("trae", &old_id, &new_id);
+                }
+                Ok(())
+            });
         }
         Ok(store)
     }
@@ -271,6 +274,7 @@ impl AccountStore {
         for key in keys {
             let Some(mut entry) = self.accounts.get(&key).cloned() else { continue };
             let Ok(mut cred) = self.credential("trae", &entry.account.id) else { continue };
+            let mut entry_changed = false;
             // 早期授权没存 `ide_user_id`：用本地库的 `uid_fusion_mapping` 补上（顺带写回凭据，
             // 之后切号就不用再查了）。查不到就维持原状，下次启动再试。
             if cred["ide_user_id"].as_str().map(str::trim).map_or(true, str::is_empty) {
@@ -280,6 +284,7 @@ impl AccountStore {
                         if let Ok(plain) = serde_json::to_vec(&cred) {
                             if let Ok(cipher) = crypto::protect(&plain) {
                                 entry.credential = BASE64.encode(cipher);
+                                entry_changed = true;
                                 changed = true;
                             }
                         }
@@ -288,14 +293,14 @@ impl AccountStore {
             }
             let uid = crate::providers::trae::credential_uid(&cred);
             if uid.is_empty() {
-                if changed {
+                if entry_changed {
                     self.accounts.insert(key, entry);
                 }
                 continue;
             }
             let want = crate::providers::trae::pool_id_for_uid(uid);
             if want == entry.account.id {
-                if changed {
+                if entry_changed {
                     self.accounts.insert(key, entry);
                 }
                 continue;

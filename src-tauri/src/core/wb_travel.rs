@@ -576,45 +576,56 @@ pub async fn sync_account(
             }
         }
 
-        // 领奖后回查一次最新状态
-        if let Ok((http, body)) = provider.travel_status(account, cred).await {
-            if let Ok(refreshed) = parse_status_response(http.as_u16(), &body) {
-                working_status = refreshed;
-            } else {
-                let mut done = TravelAccountState {
+        // 领奖后回查一次最新状态；若回查瞬时失败，保留今日已领账本并走短暂退避重试，
+        // 避免直接置 Done 导致当天后续剩余可派次数停止推进。
+        match provider.travel_status(account, cred).await {
+            Ok((http, body)) => match parse_status_response(http.as_u16(), &body) {
+                Ok(refreshed) => {
+                    working_status = refreshed;
+                }
+                Err(_) => {
+                    let mut st = TravelAccountState {
+                        account_id: account.id.clone(),
+                        state: TravelPhase::Error,
+                        location_name: working_status.location_name,
+                        depart_at_ms: working_status.depart_at_ms,
+                        arrive_at_ms: working_status.arrive_at_ms,
+                        record_id: working_status.record_id,
+                        reward_credit: stats.claimed_credits,
+                        claimed_today: true,
+                        daily_limit_reached: false,
+                        message: format!(
+                            "{}；状态回查解析异常，稍后自动重试",
+                            format_claimed_message(stats.claimed_credits)
+                        ),
+                        updated_at_ms: now_ms,
+                        next_check_at_ms: now_ms + RETRY_ERROR_MS,
+                    };
+                    merge_prior_claim(&mut st, prior, true, stats.claimed_credits);
+                    return (st, stats);
+                }
+            },
+            Err(_) => {
+                let mut st = TravelAccountState {
                     account_id: account.id.clone(),
-                    state: TravelPhase::Done,
+                    state: TravelPhase::Error,
                     location_name: working_status.location_name,
                     depart_at_ms: working_status.depart_at_ms,
                     arrive_at_ms: working_status.arrive_at_ms,
                     record_id: working_status.record_id,
                     reward_credit: stats.claimed_credits,
                     claimed_today: true,
-                    daily_limit_reached: true,
-                    message: format_claimed_message(stats.claimed_credits),
+                    daily_limit_reached: false,
+                    message: format!(
+                        "{}；状态回查失败，稍后自动重试",
+                        format_claimed_message(stats.claimed_credits)
+                    ),
                     updated_at_ms: now_ms,
-                    next_check_at_ms: 0,
+                    next_check_at_ms: now_ms + RETRY_ERROR_MS,
                 };
-                merge_prior_claim(&mut done, prior, true, stats.claimed_credits);
-                return (done, stats);
+                merge_prior_claim(&mut st, prior, true, stats.claimed_credits);
+                return (st, stats);
             }
-        } else {
-            let mut done = TravelAccountState {
-                account_id: account.id.clone(),
-                state: TravelPhase::Done,
-                location_name: working_status.location_name,
-                depart_at_ms: working_status.depart_at_ms,
-                arrive_at_ms: working_status.arrive_at_ms,
-                record_id: working_status.record_id,
-                reward_credit: stats.claimed_credits,
-                claimed_today: true,
-                daily_limit_reached: true,
-                message: format_claimed_message(stats.claimed_credits),
-                updated_at_ms: now_ms,
-                next_check_at_ms: 0,
-            };
-            merge_prior_claim(&mut done, prior, true, stats.claimed_credits);
-            return (done, stats);
         }
     }
 

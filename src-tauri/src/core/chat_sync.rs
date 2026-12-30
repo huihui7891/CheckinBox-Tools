@@ -235,8 +235,44 @@ fn validate_path_segment(id: &str) -> Result<()> {
     if id.is_empty() || id != id.trim() {
         return Err(anyhow!("账号 id 为空或含首尾空白"));
     }
-    if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
+    if id.ends_with('.')
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.contains('\0')
+        || id
+            .chars()
+            .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+    {
         return Err(anyhow!("账号 id 含不安全的路径字符"));
+    }
+    let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(anyhow!("账号 id 不能是系统保留设备名"));
     }
     match Path::new(id).components().next() {
         Some(std::path::Component::Normal(_)) => Ok(()),

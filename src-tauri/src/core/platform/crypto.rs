@@ -37,7 +37,7 @@ mod imp {
 /// 抽成平台无关的命令协议模块（`#[cfg(any(target_os = "macos", test))]`），
 /// 使 Windows 上也能通过模拟命令结果与退出码完整回归「44 不存在 / 非 44 中止 / 写入不带 -U」等不变量。
 #[cfg(any(target_os = "macos", test))]
-mod macos_keychain {
+pub(super) mod macos_keychain {
     use anyhow::{anyhow, Result};
     use std::time::{Duration, Instant};
 

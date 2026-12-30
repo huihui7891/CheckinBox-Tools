@@ -752,7 +752,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn 换号同步聊天记录默认开启() {
         assert!(AgentScheduleConfig::default().chat_sync_enabled);
         assert!(AgentScheduleConfig::default_for("trae").chat_sync_enabled);
@@ -803,6 +802,7 @@ mod tests {
         assert!(!config.scheduler.agents["trae"].chat_sync_enabled, "要尊重用户的选择");
     }
 
+    #[test]
     fn 默认顺序按三区排且自动签到里Qoder在末尾() {
         let cfg = AppConfig::default();
         let order = cfg.sort_provider_ids(

@@ -14,8 +14,15 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use super::paths::{atomic_write, data_dir};
+
+/// 进程内备注文件锁：避免两个并发备注更新/删除操作基于同一旧快照读改写互相覆盖。
+fn remark_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 /// 备注与账号昵称谁做主显示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +73,15 @@ fn key(provider: &str, id: &str) -> String {
 impl RemarkStore {
     /// 从磁盘加载；文件不存在或损坏都返回空表（备注是纯增强，绝不影响主流程）。
     pub fn load() -> Self {
+        let _guard = remark_lock().lock().unwrap_or_else(|e| e.into_inner());
         Self::load_from(&remark_file())
+    }
+
+    /// 在进程内互斥锁下完成「加载 → 修改 → 保存」，防止并发修改不同账号备注时互相覆盖。
+    pub fn update<T>(f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let _guard = remark_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = Self::load_from(&remark_file());
+        f(&mut store)
     }
 
     fn load_from(path: &Path) -> Self {

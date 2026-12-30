@@ -111,6 +111,16 @@ pub fn backup_client_login_in(
     files: &[(PathBuf, String)],
     reason: &str,
 ) -> Result<ClientLoginBackup, String> {
+    backup_client_login_in_opts(root, provider, files, reason, true)
+}
+
+fn backup_client_login_in_opts(
+    root: &Path,
+    provider: &str,
+    files: &[(PathBuf, String)],
+    reason: &str,
+    auto_prune: bool,
+) -> Result<ClientLoginBackup, String> {
     validate_segment(provider, "平台名").map_err(|e| e.to_string())?;
     // 目录已存在说明撞了 id（跨进程 / 时钟回拨）：顺着加后缀，绝不覆盖已有备份
     let mut op_id = operation_id();
@@ -148,8 +158,11 @@ pub fn backup_client_login_in(
     std::fs::write(dir.join("meta.json"), meta_json)
         .map_err(|e| format!("写备份信息失败：{e}"))?;
 
-    // 顺手裁剪：超出保留代数就删最旧的
-    let _ = prune_client_login_backups_in(root, provider, DEFAULT_KEEP_GENERATIONS);
+    // 顺手裁剪：超出保留代数就删最旧的（回滚前暂存由调用方在写回完成后再裁剪，
+    // 避免刚准备恢复的最旧一代在写回前就被自己删掉）
+    if auto_prune {
+        let _ = prune_client_login_backups_in(root, provider, DEFAULT_KEEP_GENERATIONS);
+    }
 
     Ok(ClientLoginBackup {
         provider: provider.to_string(),
@@ -224,24 +237,54 @@ pub fn restore_client_login_backup_in(
     let raw =
         std::fs::read_to_string(&meta_path).map_err(|e| format!("找不到该代备份：{e}"))?;
     let meta: BackupMeta = serde_json::from_str(&raw).map_err(|e| format!("备份信息损坏：{e}"))?;
+    if meta.provider != provider || meta.op_id != op_id {
+        return Err("备份元数据与目标平台或操作 id 不匹配，拒绝回滚".to_string());
+    }
+    if meta.source_files.is_empty() {
+        return Err("该代备份没有可恢复的登录态文件".to_string());
+    }
 
-    // 先给当前现场存一代，避免回滚本身不可逆
+    // 必须在 pre-restore 备份与裁剪之前先把目标代所有文件完整校验并读入内存：
+    // 1) 防止已达保留上限时 pre-restore 触发 prune 把刚要恢复的最旧一代删掉；
+    // 2) 任何备份文件缺失时明确报错，绝不静默跳过后假报回滚成功；
+    // 3) 拒绝元数据中含非法文件名或符号链接目标路径。
+    let mut payloads: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(meta.source_files.len());
+    for (src, name) in &meta.source_files {
+        validate_segment(name, "备份文件名").map_err(|e| e.to_string())?;
+        let target = PathBuf::from(src);
+        if !target.is_absolute()
+            || target
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("备份元数据目标路径不合法：{src}"));
+        }
+        if let Ok(m) = std::fs::symlink_metadata(&target) {
+            if m.file_type().is_symlink() {
+                return Err(format!("拒绝向符号链接写回登录态：{src}"));
+            }
+        }
+        let stored = dir.join(name);
+        if !stored.is_file() {
+            return Err(format!("该代备份缺失文件 {name}，无法回滚"));
+        }
+        let bytes = std::fs::read(&stored).map_err(|e| format!("读取备份文件失败：{e}"))?;
+        payloads.push((target, bytes));
+    }
+
+    // 先给当前现场存一代（暂不自动裁剪，写回全部成功后再统一裁剪），避免回滚本身不可逆
     let live: Vec<(PathBuf, String)> = meta
         .source_files
         .iter()
         .map(|(p, name)| (PathBuf::from(p), name.clone()))
         .collect();
-    let _ = backup_client_login_in(root, provider, &live, "pre-restore");
+    let _ = backup_client_login_in_opts(root, provider, &live, "pre-restore", false);
 
-    for (src, name) in &meta.source_files {
-        let stored = dir.join(name);
-        if !stored.is_file() {
-            continue;
-        }
-        let bytes = std::fs::read(&stored).map_err(|e| format!("读取备份文件失败：{e}"))?;
-        crate::core::paths::atomic_write(Path::new(src), &bytes)
-            .map_err(|e| format!("写回 {} 失败：{e}", src))?;
+    for (target, bytes) in &payloads {
+        crate::core::paths::atomic_write(target, bytes)
+            .map_err(|e| format!("写回 {} 失败：{e}", target.display()))?;
     }
+    let _ = prune_client_login_backups_in(root, provider, DEFAULT_KEEP_GENERATIONS);
     Ok(())
 }
 
@@ -434,6 +477,55 @@ mod tests {
         );
         let found = stored_login_state_files_in(&root);
         assert_eq!(found.len(), 1, "应找到 1 份备份里的登录态文件");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 满保留代数时回滚最旧一代不会被pre_restore裁剪删掉() {
+        let root = temp_root("oldest-restore");
+        let live = root.join("live-auth.json");
+        let mut backups = Vec::new();
+        for v in 1..=DEFAULT_KEEP_GENERATIONS {
+            std::fs::write(&live, format!("{{\"v\":{v}}}")).unwrap();
+            let b = backup_client_login_in(
+                &root,
+                "minimax",
+                &[(live.clone(), "auth.json".into())],
+                "switch",
+            )
+            .unwrap();
+            backups.push(b);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::write(&live, b"{\"v\":999}").unwrap();
+
+        let oldest = &backups[0];
+        restore_client_login_backup_in(&root, "minimax", &oldest.op_id).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&live).unwrap(),
+            "{\"v\":1}",
+            "满 5 代时回滚最旧一代必须真正恢复 v1 内容"
+        );
+        let all = list_client_login_backups_in(&root);
+        assert!(all.iter().any(|b| b.reason == "pre-restore"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 备份文件缺失时回滚必须报错而非假成功() {
+        let root = temp_root("missing-file");
+        let live = root.join("live-auth.json");
+        std::fs::write(&live, b"{\"v\":1}").unwrap();
+        let b1 = backup_client_login_in(
+            &root,
+            "minimax",
+            &[(live.clone(), "auth.json".into())],
+            "switch",
+        )
+        .unwrap();
+        std::fs::remove_file(PathBuf::from(&b1.dir).join("auth.json")).unwrap();
+        let err = restore_client_login_backup_in(&root, "minimax", &b1.op_id).unwrap_err();
+        assert!(err.contains("缺失文件"), "实际错误：{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
