@@ -177,6 +177,7 @@ export const api = {
   fetchHomeAnnouncement: () => invoke<unknown>("fetch_home_announcement"),
   fetchCredits: () => invoke<unknown>("fetch_credits"),
   openExternal: (url: string) => invoke<void>("open_external", { url }),
+  openWindowsAppsSettings: () => invoke<void>("open_windows_apps_settings"),
   pickTransferSavePath: (plaintext: boolean, cockpit: boolean) =>
     invoke<string | null>("pick_transfer_save_path", { plaintext, cockpit }),
   exportAccounts: (

@@ -1895,9 +1895,10 @@ pub async fn remove_account(
             .remove(&provider_id, &account_id)
             .map_err(|e| e.to_string())?;
     }
-    // 账号已删：顺手清掉独立对照表里的备注，避免残留
-    let mut remarks = crate::core::remark_store::RemarkStore::load();
-    let _ = remarks.remove(&provider_id, &account_id);
+    // 账号已删：顺手在锁内清掉独立对照表里的备注，避免并发覆盖或残留
+    let _ = crate::core::remark_store::RemarkStore::update(|remarks| {
+        remarks.remove(&provider_id, &account_id)
+    });
     // 删掉的是「当前账号」的话，同步清掉引用 —— 否则 config 里留下指向
     // 已删账号的野指针，界面的「当前账号」徽标永远匹配不上
     {
@@ -1922,10 +1923,10 @@ pub async fn set_account_remark(
     if trimmed.chars().count() > 40 {
         return Err("备注最多 40 个字".to_string());
     }
-    let mut store = crate::core::remark_store::RemarkStore::load();
-    store
-        .set(&provider_id, &account_id, trimmed, primary)
-        .map_err(|e| e.to_string())
+    crate::core::remark_store::RemarkStore::update(|store| {
+        store.set(&provider_id, &account_id, trimmed, primary)
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// 手动调整某平台的「每日福利分区」（侧栏三区 / 首页两区）。
@@ -4597,7 +4598,7 @@ async fn switch_account_with_launch(
         }
     };
 
-    let mut outcome = crate::core::client_switch::finish_switch_with_launch(
+    let mut outcome = match crate::core::client_switch::finish_switch_with_launch(
         provider_id,
         &cred,
         account_id,
@@ -4607,8 +4608,20 @@ async fn switch_account_with_launch(
         &exe,
         launch_after,
         &mut report_progress,
-    )
-    .map_err(|e| e.to_string())?;
+    ) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            // 客户端已被关闭但切换中途失败：尽量拉起原客户端，避免把用户留在关闭状态
+            if was_running && !launcher::is_running(provider_id) {
+                if let Err(restart) =
+                    launcher::launch(provider_id, original_exe.as_deref().unwrap_or(&exe))
+                {
+                    return Err(format!("{e}。原客户端重新打开失败：{restart}").into());
+                }
+            }
+            return Err(e.to_string().into());
+        }
+    };
 
     // 登录态已落盘。即使客户端启动失败，重试也只需要打开客户端。
     if let Err(error) = state.update_config(|config| {
@@ -4684,10 +4697,20 @@ pub async fn get_logs(days: Option<i64>) -> Result<Vec<LogEntry>, String> {
 /// 在系统默认浏览器里打开链接（Qoder 授权页等）。
 #[tauri::command]
 pub async fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    let parsed = url::Url::parse(url.trim()).map_err(|_| "链接地址格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http") {
         return Err("只允许打开 http(s) 链接".into());
     }
-    open::that(url).map_err(|e| e.to_string())
+    open::that(parsed.as_str()).map_err(|e| e.to_string())
+}
+
+/// 打开 Windows「应用和功能」设置页（版本迁移提示弹窗专用，不放宽 `open_external` 的协议白名单）。
+#[tauri::command]
+pub async fn open_windows_apps_settings() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("仅 Windows 支持打开「应用和功能」设置页".into());
+    }
+    open::that("ms-settings:appsfeatures").map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -5335,19 +5358,10 @@ async fn switch_cred_guard(
     }
 }
 
-/// 按账号的刷新锁：MiniMax 的 RT 用一次就作废，并发刷新会让其中一个必然失败
-/// （服务端可能因此吊销整个 token family）。同一账号串行、不同账号并行。
-static REFRESH_LOCKS: std::sync::OnceLock<
-    tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-> = std::sync::OnceLock::new();
-
+/// 按账号的刷新锁：复用 `core::provider::account_refresh_lock`，与 MiniMax 等 provider
+/// 的 401 抢救路径共享同一把锁，避免单次有效 RT 被并发刷新导致整族凭据吊销。
 async fn refresh_lock_for(account: &Account) -> Arc<tokio::sync::Mutex<()>> {
-    let map = REFRESH_LOCKS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
-    map.lock()
-        .await
-        .entry(account.id.clone())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+    crate::core::provider::account_refresh_lock(&account.provider, &account.id).await
 }
 
 /// 核心签到流程：查状态 → 需要则领取。
@@ -6249,7 +6263,19 @@ pub fn cli_diagnose() -> Result<(), String> {
     ));
 
     for provider in [
-        "minimax", "qoder", "miaoshou", "trae", "workbuddy", "zcode", "doubao", "codearts",
+        "minimax",
+        "qoder",
+        "miaoshou",
+        "trae",
+        "workbuddy",
+        "zcode",
+        "doubao",
+        "codearts",
+        "loomy",
+        "lingxi",
+        "xiaohuanxiong",
+        "qwenwork",
+        "dumate",
     ] {
         let exe = launcher::client_exe(provider);
         let current = crate::core::client_switch::detect(provider)
@@ -6463,8 +6489,19 @@ pub fn cli_import_local() -> Result<(), String> {
             .filter(|p| {
                 matches!(
                     p.id(),
-                    "minimax" | "qoder" | "miaoshou" | "workbuddy" | "zcode" | "trae" | "doubao"
+                    "minimax"
+                        | "qoder"
+                        | "miaoshou"
+                        | "workbuddy"
+                        | "zcode"
+                        | "trae"
+                        | "doubao"
                         | "codearts"
+                        | "loomy"
+                        | "lingxi"
+                        | "xiaohuanxiong"
+                        | "qwenwork"
+                        | "dumate"
                 )
             })
             .cloned()
@@ -6541,9 +6578,7 @@ fn cli_show(title: &str, body: &str) {
     if std::fs::create_dir_all(&dir).is_ok() {
         let out = dir.join("_cli-output.txt");
         if std::fs::write(&out, format!("{title}\n{body}\n")).is_ok() {
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(&out)
-                .spawn();
+            let _ = open::that(&out);
         }
     }
 }
@@ -6559,9 +6594,7 @@ fn cli_emit(provider: &str, title: &str, body: &str) {
     if std::fs::create_dir_all(&dir).is_ok() {
         let out = dir.join("_cli-output.txt");
         if std::fs::write(&out, format!("{title}\n{body}\n")).is_ok() {
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(&out)
-                .spawn();
+            let _ = open::that(&out);
         }
     }
 }
@@ -6571,7 +6604,7 @@ fn cli_emit(provider: &str, title: &str, body: &str) {
 pub fn cli_list_client_backups(provider: &str) -> Result<(), String> {
     let list = crate::core::client_backup::list_client_login_backups(provider);
     if list.is_empty() {
-        cli_emit(provider, "{provider} 没有客户端登录态备份", "");
+        cli_emit(provider, &format!("{provider} 没有客户端登录态备份"), "");
         return Ok(());
     }
     let mut body = String::new();

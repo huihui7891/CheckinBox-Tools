@@ -128,6 +128,7 @@ pub fn run() {
             commands::import_accounts_from_file,
             commands::get_logs,
             commands::open_external,
+            commands::open_windows_apps_settings,
         ])
         .on_window_event(|window, event| {
             let tauri::WindowEvent::CloseRequested { api, .. } = event else {

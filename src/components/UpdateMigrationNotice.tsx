@@ -59,7 +59,7 @@ export default function UpdateMigrationNotice({ info, onClose }: Props) {
           <button
             className="btn primary"
             onClick={() => {
-              void api.openExternal("ms-settings:appsfeatures");
+              void api.openWindowsAppsSettings().catch(() => {});
               onClose();
             }}
           >
