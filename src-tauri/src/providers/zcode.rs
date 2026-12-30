@@ -352,11 +352,20 @@ fn preview_app_version() -> String {
 
 /// 照抄官方客户端的请求头（`buildZCodeSourceHeadersFromContext`）。
 ///
+fn platform_fingerprint() -> (&'static str, &'static str) {
+    match std::env::consts::OS {
+        "macos" => ("darwin", "macos"),
+        "windows" => ("win32", "windows"),
+        _ => ("linux", "linux"),
+    }
+}
+
 /// 设备号、时区都在里面：服务端会拿它们做活动资格判断，缺了可能直接返回空数据。
 fn client_headers(jwt: &str) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
     let tz = crate::core::tz::iana_timezone();
     let device_mid = read_device_mid().unwrap_or_default();
+    let (platform, os_category) = platform_fingerprint();
     set_header(&mut headers, "content-type", "application/json");
     set_header(&mut headers, "accept", "application/json");
     set_header(&mut headers, "anthropic-version", "2023-06-01");
@@ -367,8 +376,8 @@ fn client_headers(jwt: &str) -> reqwest::header::HeaderMap {
     set_header(&mut headers, "x-client-language", "zh-CN");
     set_header(&mut headers, "x-client-timezone", &tz);
     set_header(&mut headers, "x-device-mid", &device_mid);
-    set_header(&mut headers, "x-platform", "win32");
-    set_header(&mut headers, "x-os-category", "windows");
+    set_header(&mut headers, "x-platform", platform);
+    set_header(&mut headers, "x-os-category", os_category);
     set_header(&mut headers, "http-referer", "https://zcode.z.ai/");
     set_header(&mut headers, "authorization", &format!("Bearer {jwt}"));
     headers
@@ -900,8 +909,9 @@ impl ZcodeProvider {
     async fn fetch_preview(&self, jwt: &str) -> Result<Value> {
         let headers = client_headers(jwt);
 
+        let (platform, _) = platform_fingerprint();
         let url = format!(
-            "{BASE}/api/v1/zcode-plan/billing/preview?app_version={}&platform=win32",
+            "{BASE}/api/v1/zcode-plan/billing/preview?app_version={}&platform={platform}",
             preview_app_version()
         );
         let resp = self.http.get(url).headers(headers).send().await?;

@@ -225,10 +225,16 @@ impl LoomyProvider {
         parse_v1_session_json(&text)
     }
 
-    /// 优先用本机同一账号的新鲜 session，避免客户端轮换后池中旧值过期。
+    /// 优先用本机同一账号的新鲜 session，避免客户端轮换后池中旧值过期；
+    /// 若本机残留的 session 已明确过期，则回退使用账号池里的凭据。
     fn current_session(account: &Account, cred: &Value) -> Result<(String, String)> {
+        let now_ms = Utc::now().timestamp_millis();
         if let Some(local) = Self::discover_local_session() {
-            if !local.user_id.is_empty() && local.user_id == account.id && !local.session.is_empty()
+            let local_fresh = local.expires_at_ms <= 0 || local.expires_at_ms > now_ms;
+            if local_fresh
+                && !local.user_id.is_empty()
+                && local.user_id == account.id
+                && !local.session.is_empty()
             {
                 return Ok((local.session, sanitize_base_url(&local.base_url)));
             }
@@ -460,14 +466,27 @@ fn mask_phone(phone: &str) -> String {
 
 fn sanitize_base_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
-    // 仅允许官方域，防止配置异常时把 session 发往未知主机
-    if trimmed.starts_with("https://loomyad.xunfei.cn") {
-        trimmed
-            .strip_suffix("/api/v1")
-            .unwrap_or(trimmed)
-            .to_string()
-    } else {
+    // 严格解析 URL，仅允许官方 HTTPS 域名（防 `https://loomyad.xunfei.cn.evil.com` 或 `@evil` 绕过）
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return DEFAULT_BASE_URL.to_string();
+    };
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("loomyad.xunfei.cn")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return DEFAULT_BASE_URL.to_string();
+    }
+    let path = parsed
+        .path()
+        .trim_end_matches('/')
+        .strip_suffix("/api/v1")
+        .unwrap_or_else(|| parsed.path().trim_end_matches('/'));
+    if path.is_empty() {
         DEFAULT_BASE_URL.to_string()
+    } else {
+        format!("{DEFAULT_BASE_URL}{path}")
     }
 }
 
@@ -602,19 +621,32 @@ fn parse_v2_session_json(raw: &str, profile: Option<&Value>) -> Option<LocalSess
 }
 
 fn check_http_and_envelope(status: u16, body_text: &str, action: &str) -> Result<Value> {
-    let parsed: Value = serde_json::from_str(body_text).unwrap_or(Value::Null);
-    let code = parsed["code"]
-        .as_str()
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    if status == 401 || status == 403 || matches!(code.as_str(), "020002" | "100002") {
+    if status == 401 || status == 403 {
         return Err(anyhow!(
             "Loomy 登录态已失效，请在 Loomy 客户端重新登录后再导入"
         ));
     }
     if !(200..300).contains(&status) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(body_text) {
+            let code = parsed["code"].as_str().map(str::trim).unwrap_or_default();
+            if matches!(code, "020002" | "100002") {
+                return Err(anyhow!(
+                    "Loomy 登录态已失效，请在 Loomy 客户端重新登录后再导入"
+                ));
+            }
+        }
         return Err(anyhow!("{action}失败（HTTP {status}）"));
+    }
+    let parsed = crate::core::http::parse_json_object(status, body_text, action)?;
+    let code = parsed["code"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    if matches!(code.as_str(), "020002" | "100002") {
+        return Err(anyhow!(
+            "Loomy 登录态已失效，请在 Loomy 客户端重新登录后再导入"
+        ));
     }
     if !code.is_empty() && code != "000000" {
         let desc = parsed["desc"]
@@ -788,6 +820,12 @@ fn parse_claim_outcome(
         before.map(|(_, p)| p).unwrap_or(0)
     };
 
+    let has_confirm_field = !cycle_date.is_empty()
+        || daily > 0
+        || quota > 0
+        || data.get("alreadyProcessed").and_then(Value::as_bool).is_some()
+        || data["data"].get("alreadyProcessed").and_then(Value::as_bool).is_some();
+
     if was_claimed {
         let message = if daily > 0 {
             format!("今日已领取过每日赠送积分（当前今日剩余 {daily}）")
@@ -795,6 +833,8 @@ fn parse_claim_outcome(
             "今日已领取过每日赠送积分".to_string()
         };
         ClaimOutcome::already(0, message)
+    } else if !has_confirm_field {
+        ClaimOutcome::failed("Loomy 签到响应缺少确认字段，无法确认今日积分已到账")
     } else if already_processed {
         let message = if daily > 0 {
             format!("今日每日积分已确认到账（当前今日剩余 {daily}）")
@@ -1243,6 +1283,34 @@ mod tests {
         assert_eq!(parts[1].len(), 32);
         assert_eq!(parts[2].len(), 16);
         assert_eq!(parts[3], "01");
+    }
+
+    #[test]
+    fn sanitize_base_url_rejects_prefix_bypass_hosts() {
+        assert_eq!(
+            sanitize_base_url("https://loomyad.xunfei.cn/api/v1"),
+            DEFAULT_BASE_URL
+        );
+        assert_eq!(
+            sanitize_base_url("https://loomyad.xunfei.cn.evil.example/api/v1"),
+            DEFAULT_BASE_URL
+        );
+        assert_eq!(
+            sanitize_base_url("https://loomyad.xunfei.cn@evil.example/api/v1"),
+            DEFAULT_BASE_URL
+        );
+        assert_eq!(
+            sanitize_base_url("http://loomyad.xunfei.cn/api/v1"),
+            DEFAULT_BASE_URL
+        );
+    }
+
+    #[test]
+    fn envelope_and_claim_reject_empty_or_unconfirmed_200() {
+        assert!(check_http_and_envelope(200, "", "测试").is_err());
+        assert!(check_http_and_envelope(200, "<html>502</html>", "测试").is_err());
+        let outcome = parse_claim_outcome(&json!({ "code": "000000", "data": {} }), "2026-12-30", None);
+        assert_ne!(outcome.state, ClaimState::Claimed);
     }
 
     #[tokio::test]

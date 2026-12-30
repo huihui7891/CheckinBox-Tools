@@ -7,6 +7,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 /// 一个已登录的账号。`id` 在单个 provider 内唯一。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +35,8 @@ impl Account {
             || self.label.starts_with("灵犀 ")
             || self.label.starts_with("小浣熊 ")
             || self.label.starts_with("千问办公 ")
+            || self.label.starts_with("DuMate ")
+            || self.label == "ZCode 账号"
     }
 }
 
@@ -360,6 +364,22 @@ pub trait Provider: Send + Sync {
     async fn refresh(&self, _account: &Account, _cred: &Value) -> Result<Option<Value>> {
         Ok(None)
     }
+}
+
+/// 按 `provider:account_id` 维度的跨模块共享刷新单飞锁。
+///
+/// 主动续期（`commands::ensure_fresh_cred`）与 401 抢救刷新（如 `minimax::force_refresh_cred`）
+/// 必须共用同一把锁，避免单次轮换的 refresh token 被并发提交导致整族凭据吊销。
+pub async fn account_refresh_lock(provider: &str, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let map = LOCKS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let key = format!("{provider}:{account_id}");
+    map.lock()
+        .await
+        .entry(key)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 #[cfg(test)]

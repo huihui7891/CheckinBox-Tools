@@ -411,8 +411,7 @@ impl WorkBuddyProvider {
 /// 实测 WorkBuddy.exe（`D:\Programs\WorkBuddy`）的数据写在 `%APPDATA%\WorkBuddy`，
 /// 旧版 CodeBuddy.exe 才用 `%APPDATA%\CodeBuddy`。本工具只接管 WorkBuddy。
 pub fn user_data_dir() -> Option<std::path::PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    let dir = std::path::PathBuf::from(appdata).join("WorkBuddy");
+    let dir = crate::core::platform::appdata::roaming()?.join("WorkBuddy");
     dir.is_dir().then_some(dir)
 }
 
@@ -436,9 +435,12 @@ pub fn secret_keys() -> [&'static str; 1] {
 pub fn read_local_secret() -> Option<Value> {
     let dir = user_data_dir()?;
     let key = os_crypt::read_key(&dir.join("Local State")).ok()?;
-    let conn =
-        rusqlite::Connection::open(dir.join("User").join("globalStorage").join("state.vscdb"))
-            .ok()?;
+    let db_path = dir.join("User").join("globalStorage").join("state.vscdb");
+    let conn = rusqlite::Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
     // 注意：这列在库里存的是 TEXT（JSON 字符串），不是 BLOB
     let row: String = conn
         .query_row(
@@ -889,10 +891,14 @@ fn attempts() -> &'static Mutex<HashMap<String, RenewalAttempt>> {
     RENEWAL_ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn attempt_key(account: &Account) -> String {
+    format!("{}:{}", account.provider, account.id)
+}
+
 fn begin_renew_attempt(account: &Account) -> bool {
     let now = Instant::now();
     let mut map = attempts().lock().unwrap_or_else(|e| e.into_inner());
-    let entry = map.entry(account.id.clone()).or_default();
+    let entry = map.entry(attempt_key(account)).or_default();
     if entry
         .last_failure
         .is_some_and(|at| now.saturating_duration_since(at).as_millis() < RENEW_FAILURE_BACKOFF_MS)
@@ -911,13 +917,13 @@ fn begin_renew_attempt(account: &Account) -> bool {
 
 fn mark_renew_success(account: &Account) {
     let mut map = attempts().lock().unwrap_or_else(|e| e.into_inner());
-    let entry = map.entry(account.id.clone()).or_default();
+    let entry = map.entry(attempt_key(account)).or_default();
     entry.last_failure = None;
 }
 
 fn mark_renew_failure(account: &Account) {
     let mut map = attempts().lock().unwrap_or_else(|e| e.into_inner());
-    let entry = map.entry(account.id.clone()).or_default();
+    let entry = map.entry(attempt_key(account)).or_default();
     entry.last_failure = Some(Instant::now());
 }
 
@@ -1803,15 +1809,10 @@ fn parse_claim_response(body: &Value) -> Result<ClaimOutcome> {
             format!("签到成功 +{credit} 积分"),
         )),
         Some(false) => {
-            if data_msg.is_empty() || message_indicates_already_claimed(data_msg) {
-                Ok(ClaimOutcome::already(
-                    credit,
-                    if data_msg.is_empty() {
-                        "今日已签到"
-                    } else {
-                        data_msg
-                    },
-                ))
+            if message_indicates_already_claimed(data_msg) {
+                Ok(ClaimOutcome::already(credit, data_msg))
+            } else if data_msg.is_empty() {
+                Err(anyhow!("签到失败：上游返回 success=false 且缺少原因"))
             } else {
                 Err(anyhow!("签到失败：{data_msg}"))
             }

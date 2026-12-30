@@ -102,10 +102,14 @@ impl QwenWorkProvider {
         parse_signin_json(&text)
     }
 
-    /// 优先取本机客户端同一账号的最新 token（客户端在运行期自动续期）。
+    /// 优先取本机客户端同一账号的最新有效 token（客户端在运行期自动续期）；
+    /// 若本机 token 已过期，则回退到账号池里的凭据。
     fn current_auth(account: &Account, cred: &Value) -> Result<(String, String)> {
+        let now_ms = Utc::now().timestamp_millis();
         if let Some(local) = Self::read_local_signin() {
-            if !local.enterprise_iam
+            let local_fresh = local.expires_at_ms <= 0 || local.expires_at_ms > now_ms;
+            if local_fresh
+                && !local.enterprise_iam
                 && !local.token.is_empty()
                 && (!local.user_id.is_empty() && local.user_id == account.id)
             {
@@ -408,10 +412,10 @@ fn check_qwenwork_response(status: u16, body_text: &str, action: &str) -> Result
             "千问办公登录态已过期（HTTP {status}），请打开千问办公客户端刷新后再同步"
         ));
     }
-    let parsed: Value = serde_json::from_str(body_text).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         return Err(anyhow!("{action}失败（HTTP {status}）"));
     }
+    let parsed = crate::core::http::parse_json_object(status, body_text, action)?;
     if let Some(code) = parsed["code"].as_str() {
         if !code.is_empty() && code != "ok" && code != "0" && code != "200" {
             let msg = parsed["msg"]

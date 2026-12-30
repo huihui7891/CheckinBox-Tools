@@ -299,6 +299,10 @@ impl Provider for DumateProvider {
         let post_body = self
             .post_checkin_json(LOGIN_BONUS_PATH, &cookie, &account.id, &effective_cred)
             .await?;
+        if !post_body.is_object() {
+            return Err(anyhow!("DuMate 签到响应格式异常（非 JSON 对象）"));
+        }
+        let mut confirmed_ok = false;
         if let Some(code) = post_body.get("code").and_then(value_to_i64) {
             if code == 410105 {
                 let msg = response_error_message(&post_body);
@@ -318,13 +322,17 @@ impl Provider for DumateProvider {
                 }
                 return Err(anyhow!("DuMate 签到失败（code={code}）：{msg}"));
             }
+            confirmed_ok = true;
         }
-        if post_body.get("success").and_then(Value::as_bool) == Some(false) {
-            let msg = response_error_message(&post_body);
-            if msg.is_empty() {
-                return Err(anyhow!("DuMate 签到失败"));
+        if let Some(ok) = post_body.get("success").and_then(Value::as_bool) {
+            if !ok {
+                let msg = response_error_message(&post_body);
+                if msg.is_empty() {
+                    return Err(anyhow!("DuMate 签到失败"));
+                }
+                return Err(anyhow!("DuMate 签到失败：{msg}"));
             }
-            return Err(anyhow!("DuMate 签到失败：{msg}"));
+            confirmed_ok = true;
         }
 
         let after_body = self
@@ -334,8 +342,14 @@ impl Provider for DumateProvider {
                 Some((&account.id, &effective_cred)),
             )
             .await?;
-        let (_after_status, after_total) = parse_login_bonus_info(&after_body)?;
+        let (after_status, after_total) = parse_login_bonus_info(&after_body)?;
         let delta = (after_total - before_total).max(0);
+        if after_status.state != ClaimState::Claimed && delta == 0 {
+            if !confirmed_ok {
+                return Err(anyhow!("DuMate 签到响应缺少成功确认字段且未检测到积分到账"));
+            }
+            return Err(anyhow!("DuMate 签到接口返回成功，但回查状态仍未签到，请稍后重试"));
+        }
         let message = if delta > 0 {
             format!("签到成功 +{delta} 积分")
         } else {
@@ -823,7 +837,12 @@ pub fn derive_device_id(seed: &str) -> String {
         .expect("HMAC-SHA256 支持任意长度密钥");
     mac.update(b"qianfan");
     let bytes = mac.finalize().into_bytes();
-    format!("1|windows.{}", hex::encode(bytes))
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    format!("1|{platform}.{}", hex::encode(bytes))
 }
 
 // ---------------------------------------------------------------------------
@@ -914,8 +933,13 @@ fn resolve_device_id(account_id: &str, cred: &Value) -> String {
 }
 
 fn desktop_user_agent(version: &str) -> String {
+    let os_token = match std::env::consts::OS {
+        "macos" => "Macintosh; Intel Mac OS X 10_15_7",
+        "windows" => "Windows NT 10.0; Win64; x64",
+        _ => "X11; Linux x86_64",
+    };
     format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) qianfan-desktop-app/{version} Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36"
+        "Mozilla/5.0 ({os_token}) AppleWebKit/537.36 (KHTML, like Gecko) qianfan-desktop-app/{version} Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36"
     )
 }
 

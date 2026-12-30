@@ -44,8 +44,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::browser::{
-    find_system_browser, free_local_port, parse_cookie_header, spawn_headless_browser,
-    terminate_browser, wait_devtools_ws, CdpClient,
+    find_system_browser, free_local_port, parse_cookie_header, wait_devtools_ws, CdpClient,
+    HeadlessBrowserGuard,
 };
 use crate::core::provider::{
     Account, AccountProfile, CheckinStatus, ClaimOutcome, ClaimState, CreditGroup, CreditItem,
@@ -1086,15 +1086,15 @@ impl DoubaoProvider {
         let cookie = cookie_header_from_cred(cred)?;
         let group = self.resolve_campaign_group(&cookie).await;
 
-        // 先查详情：已签直接返回，绝不重复点击
-        if let Ok(detail) = self.fetch_campaign_detail(&cookie, &group).await {
-            if let Some(task) = find_daily_task(&detail) {
-                if task.checked_in_today {
-                    return Ok(ClaimOutcome::already(task.points, "今日已签到"));
-                }
-            } else {
-                return Ok(ClaimOutcome::failed("当前账号未投放每日签到活动"));
+        // 先查详情：必须确认今日未签且活动存在才启动浏览器，接口报错立即中止，
+        // 绝不在状态未明时盲点消耗当日唯一机会。
+        let detail = self.fetch_campaign_detail(&cookie, &group).await?;
+        if let Some(task) = find_daily_task(&detail) {
+            if task.checked_in_today {
+                return Ok(ClaimOutcome::already(task.points, "今日已签到"));
             }
+        } else {
+            return Ok(ClaimOutcome::failed("当前账号未投放每日签到活动"));
         }
 
         let today = cn_today_key();
@@ -1109,15 +1109,12 @@ impl DoubaoProvider {
                 "未找到可用的 Edge / Chrome 浏览器；豆包自动签到需要浏览器环境打开官方活动页",
             ));
         };
-        let profile = tempfile::tempdir().map_err(|e| anyhow!("创建临时浏览器目录失败：{e}"))?;
         let port = free_local_port()?;
-        let mut child = spawn_headless_browser(&exe, profile.path(), port, UA)?;
+        let guard = HeadlessBrowserGuard::spawn(&exe, port, UA)?;
         let outcome = self
             .browser_claim_inner(&cookie, &group, port, &account.id, &today)
             .await;
-        terminate_browser(&mut child);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        drop(profile);
+        drop(guard);
         outcome
     }
 
@@ -1345,12 +1342,21 @@ impl Provider for DoubaoProvider {
 
         let group = match launch_group.as_deref() {
             Some("") => {
-                // 服务端显式返回空活动组：再试一次默认 v3 组确认；若返回 campaign not found 则为未投放
+                // 服务端显式返回空活动组：再试一次默认 v3 组确认；
+                // 登录失效/网络异常必须如实报错，只有明确无活动才判 NotAvailable。
                 match self.fetch_campaign_detail(&cookie, DEFAULT_SCENE).await {
                     Ok(detail) => {
                         return Ok(status_from_detail(&detail));
                     }
-                    Err(_) => {
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if msg.contains("登录态已失效")
+                            || msg.contains("过期")
+                            || msg.contains("请求失败")
+                            || msg.contains("HTTP 5")
+                        {
+                            return Err(err);
+                        }
                         return Ok(CheckinStatus {
                             state: ClaimState::NotAvailable,
                             points: 0,
@@ -1444,6 +1450,7 @@ fn status_from_detail(detail: &Value) -> CheckinStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::browser::{spawn_headless_browser, terminate_browser};
 
     #[test]
     fn 解析local_state里的multi_sids与真实昵称() {

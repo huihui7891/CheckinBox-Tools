@@ -36,6 +36,23 @@ pub fn format_error_chain(err: &anyhow::Error) -> String {
     format!("{err:#}")
 }
 
+/// 严格解析上游 HTTP JSON 对象响应：拒绝空体、HTML 错误页或非 JSON 对象，
+/// 防止各平台把网关 200 空响应 / 异常页面误判成「签到成功 / 可领取 / 0 额度」。
+pub fn parse_json_object(status: u16, body_text: &str, action: &str) -> anyhow::Result<serde_json::Value> {
+    let trimmed = body_text.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("{action}失败：上游返回空响应（HTTP {status}）");
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|err| {
+        let preview: String = trimmed.chars().take(120).collect();
+        anyhow::anyhow!("{action}失败：上游返回非 JSON 响应（HTTP {status}，{err}）：{preview}")
+    })?;
+    if !parsed.is_object() {
+        anyhow::bail!("{action}失败：上游响应不是 JSON 对象（HTTP {status}）");
+    }
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

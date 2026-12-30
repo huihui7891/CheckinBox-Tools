@@ -742,10 +742,14 @@ impl MiniMaxProvider {
         Err(last_err)
     }
 
-    /// 401 时的抢救：先看账号池里有没有别的任务刚刷新出的新凭据（避免重复
-    /// 轮换 RT），没有才强制走一次 OAuth 刷新并**立即落盘**。
+    /// 401 时的抢救：与主动续期共用按账号单飞锁，拿锁后先看账号池里有没有别的任务
+    /// 刚刷新出的新凭据（避免并发重复轮换单次有效 RT 导致整族凭据被吊销），没有才强制
+    /// 走一次 OAuth 刷新并**在持锁期间落盘**。
     /// 返回 None = RT 也死了，只能重新导入。
     async fn force_refresh_cred(&self, account: &Account, cred: &Value) -> Option<Value> {
+        let lock = crate::core::provider::account_refresh_lock(&account.provider, &account.id).await;
+        let _guard = lock.lock().await;
+
         let my_token = cred
             .get("access_token")
             .and_then(|v| v.as_str())
@@ -759,7 +763,8 @@ impl MiniMaxProvider {
                 return Some(pool); // 别人刚刷新过：直接采纳，不再轮换
             }
         }
-        match self.refresh(account, cred).await {
+        let latest = fetch_cred(&account.provider, &account.id).unwrap_or_else(|| cred.clone());
+        match self.refresh(account, &latest).await {
             Ok(Some(fresh)) => {
                 persist_cred(&account.provider, &account.id, &fresh);
                 Some(fresh)

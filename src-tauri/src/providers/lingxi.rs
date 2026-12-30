@@ -449,9 +449,13 @@ impl Provider for LingxiProvider {
                         return Ok(Quota {
                             total_granted: total_claimed,
                             total_consumed: 0.0,
-                            total_remaining: total_claimed,
+                            // 余额接口不可用时不把历史累计领取当可用剩余，避免高估余额
+                            total_remaining: 0.0,
                             items: Vec::new(),
-                            message: "累计已领智点（完整余额需包含 kso_sid）".to_string(),
+                            message: format!(
+                                "历史累计已领 {} 智点（实时余额需包含 kso_sid）",
+                                total_claimed.round() as i64
+                            ),
                             expiring_amount: 0.0,
                             refresh_at_ms: 0,
                             credit_groups: Vec::new(),
@@ -636,10 +640,10 @@ fn check_lingxi_response(status: u16, body_text: &str, action: &str) -> Result<V
             "WPS 灵犀登录态已失效（HTTP {status}），请重新从本机导入或登录"
         ));
     }
-    let parsed: Value = serde_json::from_str(body_text).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         return Err(anyhow!("{action}失败（HTTP {status}）"));
     }
+    let parsed = crate::core::http::parse_json_object(status, body_text, action)?;
     if let Some(res) = parsed["result"].as_str() {
         if res != "ok" {
             let msg = parsed["hint"]

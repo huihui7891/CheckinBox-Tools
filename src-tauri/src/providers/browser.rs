@@ -71,9 +71,40 @@ pub fn terminate_browser(child: &mut std::process::Child) {
     }
     #[cfg(not(windows))]
     {
+        let _ = std::process::Command::new("pkill")
+            .args(["-TERM", "-P", &child.id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
         let _ = child.kill();
     }
     let _ = child.wait();
+}
+
+/// 无头浏览器 + 临时 profile 生命周期守卫：
+/// 即使外层 async future 被取消或中途提前 `?` 返回，Drop 时仍保证终止浏览器并清理临时目录。
+pub struct HeadlessBrowserGuard {
+    child: std::process::Child,
+    _profile: tempfile::TempDir,
+}
+
+impl HeadlessBrowserGuard {
+    pub fn spawn(exe: &Path, port: u16, user_agent: &str) -> Result<Self> {
+        let profile =
+            tempfile::tempdir().map_err(|e| anyhow!("创建临时浏览器目录失败：{e}"))?;
+        let child = spawn_headless_browser(exe, profile.path(), port, user_agent)?;
+        Ok(Self {
+            child,
+            _profile: profile,
+        })
+    }
+}
+
+impl Drop for HeadlessBrowserGuard {
+    fn drop(&mut self) {
+        terminate_browser(&mut self.child);
+    }
 }
 
 const PROXY_ENV_VARS: &[&str] = &[

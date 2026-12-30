@@ -230,75 +230,54 @@ impl QoderProvider {
     }
 
     /// 拼装 SASH 接口需要的请求头（含设备风控三件套）。
+    ///
+    /// 所有来自环境变量（如中文 Windows `COMPUTERNAME`）、凭据 JSON 或本机风控缓存的
+    /// 动态值均按可失败解析插入，绝不 `.unwrap()` 避免 release（`panic = "abort"`）闪退。
     fn sash_headers(&self, cred: &Value) -> reqwest::header::HeaderMap {
         let mut headers = reqwest::header::HeaderMap::new();
+        let insert_opt = |headers: &mut reqwest::header::HeaderMap,
+                          name: &'static str,
+                          val: &str| {
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(val) {
+                headers.insert(name, value);
+            }
+        };
         if let Some(token) = cred["access_token"].as_str() {
-            if let Ok(value) = format!("Bearer {token}").parse() {
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")) {
                 headers.insert(reqwest::header::AUTHORIZATION, value);
             }
         }
         headers.insert(
             "cosy-clienttype",
-            SASH_CLIENT_TYPE
-                .parse::<reqwest::header::HeaderValue>()
-                .unwrap(),
+            reqwest::header::HeaderValue::from_static(SASH_CLIENT_TYPE),
         );
         headers.insert(
             "accept",
-            "application/json"
-                .parse::<reqwest::header::HeaderValue>()
-                .unwrap(),
+            reqwest::header::HeaderValue::from_static("application/json"),
         );
         headers.insert(
             "accept-language",
-            "zh-CN".parse::<reqwest::header::HeaderValue>().unwrap(),
+            reqwest::header::HeaderValue::from_static("zh-CN"),
         );
         headers.insert(
             "user-agent",
-            SASH_USER_AGENT
-                .parse::<reqwest::header::HeaderValue>()
-                .unwrap(),
+            reqwest::header::HeaderValue::from_static(SASH_USER_AGENT),
         );
-        headers.insert(
-            "Cosy-Version",
-            client_version()
-                .parse::<reqwest::header::HeaderValue>()
-                .unwrap(),
-        );
-        headers.insert(
-            "Cosy-MachineOS",
-            machine_os()
-                .parse::<reqwest::header::HeaderValue>()
-                .unwrap(),
-        );
-        headers.insert(
+        insert_opt(&mut headers, "Cosy-Version", &client_version());
+        insert_opt(&mut headers, "Cosy-MachineOS", &machine_os());
+        insert_opt(
+            &mut headers,
             "Cosy-MachineId",
-            cred["machine_id"]
-                .as_str()
-                .unwrap_or("")
-                .parse::<reqwest::header::HeaderValue>()
-                .unwrap(),
+            cred["machine_id"].as_str().unwrap_or(""),
         );
         let hostname = machine_hostname();
         if !hostname.is_empty() {
-            headers.insert(
-                "Cosy-MachineHostname",
-                hostname.parse::<reqwest::header::HeaderValue>().unwrap(),
-            );
+            insert_opt(&mut headers, "Cosy-MachineHostname", &hostname);
         }
         if let Some(risk) = umid_identity() {
-            headers.insert(
-                "Cosy-MachineToken",
-                risk.token.parse::<reqwest::header::HeaderValue>().unwrap(),
-            );
-            headers.insert(
-                "Cosy-MachineCode",
-                risk.code.parse::<reqwest::header::HeaderValue>().unwrap(),
-            );
-            headers.insert(
-                "Cosy-MachineType",
-                risk.r#type.parse::<reqwest::header::HeaderValue>().unwrap(),
-            );
+            insert_opt(&mut headers, "Cosy-MachineToken", &risk.token);
+            insert_opt(&mut headers, "Cosy-MachineCode", &risk.code);
+            insert_opt(&mut headers, "Cosy-MachineType", &risk.r#type);
         }
         headers
     }
@@ -423,21 +402,25 @@ fn campaign_window(row: &Value) -> Option<(i64, i64)> {
     Some((start, end))
 }
 
-/// 把 Unix 秒换成本地时间。
-fn to_local(ts: i64) -> chrono::DateTime<chrono::Local> {
-    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
-        .unwrap_or_default()
-        .with_timezone(&chrono::Local)
+fn beijing_offset() -> chrono::FixedOffset {
+    chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8 valid")
 }
 
-/// 从活动行推断「每日刷新时刻」（本地时间的当天分钟数）。
+/// 把 Unix 秒换成 UTC+8（北京时间）：Qoder 每日活动固定按东八区切日刷新。
+fn to_beijing(ts: i64) -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
+        .unwrap_or_default()
+        .with_timezone(&beijing_offset())
+}
+
+/// 从活动行推断「每日刷新时刻」（UTC+8 的当天分钟数）。
 ///
 /// 实测：每日活动的 `startAt` 是 10:00（UTC+8），窗口到次日 09:59 结束。
 /// 取不到时按 10:00 兜底。
 fn reset_minute_of_day(row: &Value) -> Option<u32> {
     let (start, _) = campaign_window(row)?;
-    let local = to_local(start);
-    Some(local.hour() * 60 + local.minute())
+    let bj = to_beijing(start);
+    Some(bj.hour() * 60 + bj.minute())
 }
 
 /// 一行活动里取可领取积分数。
@@ -477,20 +460,21 @@ fn daily_cycle(rows: &[Value], now: &chrono::DateTime<chrono::Local>) -> Cycle {
         .find_map(|row| reset_minute_of_day(row))
         .unwrap_or(10 * 60);
 
-    let today = now.format("%Y-%m-%d").to_string();
-    let now_minute = now.hour() * 60 + now.minute();
-    let now_ts = now.timestamp();
+    let now_bj = now.with_timezone(&beijing_offset());
+    let today = now_bj.format("%Y-%m-%d").to_string();
+    let now_minute = now_bj.hour() * 60 + now_bj.minute();
+    let now_ts = now_bj.timestamp();
 
-    // 「今天这个周期」= startAt 是今天、已经过了刷新点、**并且已经开窗**
+    // 「今天这个周期」= startAt 是今天（UTC+8）、已经过了刷新点、**并且已经开窗**
     // （startAt <= now）的那一行。三个条件缺一不可：
     //   * 只看「有没有 CLAIMED 行」→ 会把上一个周期的已领记录当成今天已签；
     //   * 不看 startAt 是否已到 → 活动行提前下发时会显示「可签」，实际还没开窗。
     let today_row = daily.iter().find(|row| {
         campaign_window(row)
             .map(|(start, _)| {
-                let local = to_local(start);
-                local.format("%Y-%m-%d").to_string() == today
-                    && local.hour() * 60 + local.minute() >= reset_minute
+                let bj = to_beijing(start);
+                bj.format("%Y-%m-%d").to_string() == today
+                    && bj.hour() * 60 + bj.minute() >= reset_minute
                     && start <= now_ts
             })
             .unwrap_or(false)
@@ -1106,10 +1090,12 @@ fn random_bytes(len: usize) -> Result<Vec<u8>> {
 
 fn urlenc(value: &str) -> String {
     value
-        .chars()
-        .map(|c| match c {
-            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
-            _ => format!("%{:02X}", c as u32),
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
         })
         .collect()
 }
@@ -1226,6 +1212,9 @@ fn free_event_slugs(xml: &str) -> Vec<String> {
     let mut rest = xml;
     while let Some(start) = rest.find(PREFIX) {
         let tail = &rest[start + PREFIX.len()..];
+        if tail.is_empty() {
+            break;
+        }
         let end = tail
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
             .unwrap_or(tail.len());
@@ -1233,7 +1222,12 @@ fn free_event_slugs(xml: &str) -> Vec<String> {
         if slug.ends_with("-free") && !out.iter().any(|s| s == slug) {
             out.push(slug.to_string());
         }
-        rest = &tail[end.max(1)..];
+        let step = if end > 0 {
+            end
+        } else {
+            tail.chars().next().map(char::len_utf8).unwrap_or(tail.len())
+        };
+        rest = &tail[step..];
     }
     out
 }
@@ -1533,6 +1527,34 @@ mod tests {
         assert_eq!(q2.credit_groups[0].kind, CREDIT_KIND_PLAN_BASE);
         assert_eq!(q2.credit_groups[0].time_ms, 1_800_000_000_000);
         assert!(q2.credit_groups[0].uses_expiry);
+    }
+
+    #[test]
+    fn free_event_slugs_handles_empty_tail_and_multibyte_chars() {
+        let xml = concat!(
+            "<loc>https://docs.qoder.cn/events/中文活动</loc>",
+            "<loc>https://docs.qoder.cn/events/model-x-free</loc>",
+            "<loc>https://docs.qoder.cn/events/</loc>",
+            "https://docs.qoder.cn/events/"
+        );
+        assert_eq!(free_event_slugs(xml), vec!["model-x-free".to_string()]);
+    }
+
+    #[test]
+    fn sash_headers_tolerates_non_ascii_machine_id() {
+        let provider = QoderProvider::new();
+        let headers = provider.sash_headers(&json!({
+            "access_token": "tok-123",
+            "machine_id": "中文机器名\r\n非法",
+        }));
+        assert!(headers.get(reqwest::header::AUTHORIZATION).is_some());
+        assert!(headers.get("Cosy-MachineId").is_none());
+    }
+
+    #[test]
+    fn urlenc_encodes_multibyte_utf8_bytes() {
+        assert_eq!(urlenc("a-b_c.d~1"), "a-b_c.d~1");
+        assert_eq!(urlenc("中"), "%E4%B8%AD");
     }
 
     /// 真机验证：用本机 Qoder 登录态真实调用续期接口（不写账号池）。

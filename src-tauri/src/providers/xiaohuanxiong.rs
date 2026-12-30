@@ -113,9 +113,15 @@ impl XiaohuanxiongProvider {
     }
 
     fn auth_from_cred(account: &Account, cred: &Value) -> Result<AuthMaterial> {
-        // 优先复查本机客户端同一账号的新鲜 token
+        // 优先复查本机客户端同一账号的新鲜 token（已过期则回退账号池凭据）
+        let now_ms = Utc::now().timestamp_millis();
         if let Some(local) = Self::read_local_auth() {
-            if !local.user_id.is_empty() && local.user_id == account.id && !local.token.is_empty() {
+            let local_fresh = local.expires_at_ms <= 0 || local.expires_at_ms > now_ms;
+            if local_fresh
+                && !local.user_id.is_empty()
+                && local.user_id == account.id
+                && !local.token.is_empty()
+            {
                 let device_id = format!("cb-{}", hash_short(&local.token));
                 return Ok(AuthMaterial {
                     cookie_header: format!("xhx_token={}", local.token),
@@ -552,10 +558,10 @@ fn check_raccoon_response(status: u16, body_text: &str, action: &str) -> Result<
             "商汤小浣熊登录态已失效（HTTP {status}），请重新导入或使用内置登录窗登录"
         ));
     }
-    let parsed: Value = serde_json::from_str(body_text).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         return Err(anyhow!("{action}失败（HTTP {status}）"));
     }
+    let parsed = crate::core::http::parse_json_object(status, body_text, action)?;
     if let Some(code) = parsed["code"].as_i64() {
         if code != 0 && code != 200 {
             let msg = parsed["message"]

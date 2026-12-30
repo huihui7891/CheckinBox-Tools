@@ -297,7 +297,11 @@ impl TraeProvider {
             .await?;
         let status = resp.status();
         let text = resp.text().await?;
-        let value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let value = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::Null)
+        };
         Ok((status, value))
     }
 }
@@ -341,6 +345,9 @@ impl Provider for TraeProvider {
             .post(cred, STATUS_PATH, json!({ "req_source": req_source(cred) }))
             .await?;
         classify_http(status, "签到状态查询")?;
+        if !status.is_success() {
+            bail!("Trae 签到状态查询失败：HTTP {}", status.as_u16());
+        }
         parse_status_body(&body)
     }
 
@@ -591,12 +598,19 @@ impl TraeProvider {
             bail!("Trae 授权失败（{error}）：{message}");
         }
 
-        let auth_code_info = callback_json(&callback.query, "authCodeInfo")
-            .ok_or_else(|| anyhow!("Trae 授权回调缺少 authCodeInfo"))?;
-        let auth_code = auth_code_info["AuthCode"]
+        let Some(auth_code_info) = callback_json(&callback.query, "authCodeInfo") else {
+            self.oauth_callback.lock().unwrap().take();
+            self.oauth_sessions.lock().unwrap().remove(&session.id);
+            bail!("Trae 授权回调缺少 authCodeInfo");
+        };
+        let Some(auth_code) = auth_code_info["AuthCode"]
             .as_str()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow!("Trae 授权回调缺少 AuthCode"))?;
+        else {
+            self.oauth_callback.lock().unwrap().take();
+            self.oauth_sessions.lock().unwrap().remove(&session.id);
+            bail!("Trae 授权回调缺少 AuthCode");
+        };
         let verifier = callback
             .query
             .get("codeVerifier")
@@ -1155,6 +1169,15 @@ fn classify_http(status: reqwest::StatusCode, what: &str) -> Result<()> {
 }
 
 fn parse_status_body(body: &Value) -> Result<CheckinStatus> {
+    if !body.is_object() {
+        bail!("Trae 签到状态响应格式异常（非 JSON 对象）");
+    }
+    if body.get("code").is_none()
+        && body.get("enable").is_none()
+        && body.get("checked_in").is_none()
+    {
+        bail!("Trae 签到状态响应缺少有效字段");
+    }
     let code = body["code"].as_i64().unwrap_or(0);
     if code != 0 {
         bail!(
@@ -1200,7 +1223,12 @@ fn parse_status_body(body: &Value) -> Result<CheckinStatus> {
 }
 
 fn parse_claim_body(body: &Value, points: i64) -> Result<ClaimOutcome> {
-    let code = body["code"].as_i64().unwrap_or(0);
+    if !body.is_object() {
+        bail!("Trae 签到响应格式异常（非 JSON 对象）");
+    }
+    let Some(code) = body.get("code").and_then(Value::as_i64) else {
+        bail!("Trae 签到响应缺少业务状态码 code，无法确认签到结果");
+    };
     let message = body["message"].as_str().unwrap_or("").trim().to_string();
     match code {
         0 => Ok(ClaimOutcome::claimed(
@@ -1253,11 +1281,11 @@ fn parse_quota_body(body: &Value) -> Quota {
     let has_summary =
         summary.get("total_amount").is_some() && summary.get("consumed_amount").is_some();
     let (total, consumed, remaining) = if has_summary {
-        let total = as_f64(&summary["total_amount"]);
-        let consumed = as_f64(&summary["consumed_amount"]);
-        (total, consumed, total - consumed)
+        let total = as_f64(&summary["total_amount"]).max(0.0);
+        let consumed = as_f64(&summary["consumed_amount"]).max(0.0);
+        (total, consumed, (total - consumed).max(0.0))
     } else {
-        let balance = as_f64(&body["total_balance"]);
+        let balance = as_f64(&body["total_balance"]).max(0.0);
         (balance, 0.0, balance)
     };
 
@@ -1474,23 +1502,35 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn stable_machine_id(seed: &Path) -> String {
+fn machine_seed_input(seed: &Path) -> String {
     let mut input = String::new();
-    for key in ["COMPUTERNAME", "USERNAME", "APPDATA"] {
-        input.push_str(&std::env::var(key).unwrap_or_default());
-        input.push('|');
+    let win_vals: Vec<String> = ["COMPUTERNAME", "USERNAME", "APPDATA"]
+        .iter()
+        .map(|k| std::env::var(k).unwrap_or_default())
+        .collect();
+    if win_vals.iter().any(|v| !v.is_empty()) {
+        for v in win_vals {
+            input.push_str(&v);
+            input.push('|');
+        }
+    } else {
+        // macOS / Linux 下不存在 Windows 环境变量，回退到 Unix 机器/用户标识
+        for key in ["HOSTNAME", "USER", "HOME"] {
+            input.push_str(&std::env::var(key).unwrap_or_default());
+            input.push('|');
+        }
     }
     input.push_str(&seed.to_string_lossy());
+    input
+}
+
+fn stable_machine_id(seed: &Path) -> String {
+    let input = machine_seed_input(seed);
     sha256_hex(&input)[..32].to_string()
 }
 
 fn machine_device_id(seed: &Path) -> String {
-    let mut input = String::new();
-    for key in ["COMPUTERNAME", "USERNAME", "APPDATA"] {
-        input.push_str(&std::env::var(key).unwrap_or_default());
-        input.push('|');
-    }
-    input.push_str(&seed.to_string_lossy());
+    let input = machine_seed_input(seed);
     let number = (fnv1a(input.as_bytes()) % 8_000_000_000_000_000) + 1_000_000_000_000_000;
     number.to_string()
 }
@@ -1968,20 +2008,33 @@ fn oauth_account_json(user_info: &Value) -> Value {
     })
 }
 
+fn current_os_profile() -> (&'static str, &'static str, String) {
+    let device_name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "PC".to_string());
+    match std::env::consts::OS {
+        "macos" => ("macOS", "14.0", device_name),
+        "windows" => ("Windows", "10.0", device_name),
+        _ => ("Linux", "6.0", device_name),
+    }
+}
+
 fn oauth_device_info(context: &OAuthContext) -> Value {
+    let (os_info, os_version, device_name) = current_os_profile();
     json!({
         "DeviceID": context.device_id.clone(),
         "MachineID": context.machine_id.clone(),
         "PlatformCode": if context.product_line == "solo" { "SOLO_PC" } else { "IDE_PC" },
         "DeviceType": "PC",
-        "DeviceName": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string()),
+        "DeviceName": device_name,
         "DeviceModel": "",
         "ClientVersion": context.client_version.clone(),
         "DevicePublicKey": context.public_key_pem.clone(),
         "DeviceBrand": "",
         "DeviceCPU": "",
-        "OSInfo": "Windows",
-        "OSVersion": "10.0",
+        "OSInfo": os_info,
+        "OSVersion": os_version,
     })
 }
 
@@ -2037,6 +2090,7 @@ fn url_decode(value: &str) -> String {
 }
 
 fn device_info(cred: &Value) -> Value {
+    let (os_info, os_version, device_name) = current_os_profile();
     let device_id = cred["login_device_id"]
         .as_str()
         .or_else(|| cred["checkin_device_id"].as_str())
@@ -2051,14 +2105,14 @@ fn device_info(cred: &Value) -> Value {
         "MachineID": cred["machine_id"].as_str().unwrap_or(""),
         "PlatformCode": platform,
         "DeviceType": "PC",
-        "DeviceName": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string()),
+        "DeviceName": device_name,
         "DeviceModel": "",
         "ClientVersion": client_version(cred),
         "DevicePublicKey": cred["device_public_key_pem"].as_str().unwrap_or(""),
         "DeviceBrand": "",
         "DeviceCPU": "",
-        "OSInfo": "Windows",
-        "OSVersion": "10.0",
+        "OSInfo": os_info,
+        "OSVersion": os_version,
     })
 }
 

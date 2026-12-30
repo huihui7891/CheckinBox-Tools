@@ -523,6 +523,7 @@ fn dpop_proof(private_jwk: &Value, public_jwk: &Value, method: &str, url: &str) 
 
 /// 续期响应 → 新会话字段。客户端 `doRefreshOnce` 的映射：
 /// `credentials.access_key_id / secret_access_key / security_token / expiration` + `refresh_token`。
+#[cfg(test)]
 fn parse_token_response(resp: &Value) -> Result<(String, String, String, String, i64)> {
     parse_token_fields(resp, None)
 }
@@ -623,7 +624,7 @@ async fn refresh_session(stored: &StoredSession) -> Result<Session> {
         return Err(anyhow!("码道续期失败（HTTP {status}）：{detail}"));
     }
     let (access_key, secret_key, security_token, refresh_token, expires_at) =
-        parse_token_response(&body)?;
+        parse_token_fields(&body, Some(&stored.session.refresh_token))?;
 
     // 回写：只改 session 段，loginContext（PKCE + DPoP 密钥）原样保留
     let mut raw = stored.raw.clone();
@@ -883,10 +884,14 @@ async fn run_oauth_callback(listener: TcpListener, slot: Arc<Mutex<Option<String
         }
         if code.is_none() {
             if let Some(redirect) = redirect {
-                let response = format!(
-                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = stream.write_all(response.as_bytes()).await;
+                if let Some(safe_target) = sanitize_local_redirect(&redirect) {
+                    let response = format!(
+                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {safe_target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                } else {
+                    respond_http(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", "invalid redirect").await;
+                }
                 continue;
             }
         }
@@ -896,6 +901,19 @@ async fn run_oauth_callback(listener: TcpListener, slot: Arc<Mutex<Option<String
             return;
         }
     }
+}
+
+/// 仅允许同源相对路径跳转，拒绝 CRLF 控制字符与外部 URL（防响应拆分 / Open Redirect）。
+fn sanitize_local_redirect(raw: &str) -> Option<&str> {
+    if raw.is_empty()
+        || raw.bytes().any(|b| b <= 0x1F || b == 0x7F)
+        || !raw.starts_with('/')
+        || raw.starts_with("//")
+        || raw.starts_with("/\\")
+    {
+        return None;
+    }
+    Some(raw)
 }
 
 /// 用授权 code 换 token（OAuth2 authorization_code + PKCE + DPoP）。
@@ -2205,5 +2223,14 @@ mod tests {
         let mut missing = switch_cred(BROWSER_CLIENT_ID);
         missing["code_verifier"] = json!("");
         assert!(validate_switch_credential(&missing).is_err());
+    }
+
+    #[test]
+    fn 本地回调重定向拒绝外部域与crlf注入() {
+        assert_eq!(sanitize_local_redirect("/done?ok=1"), Some("/done?ok=1"));
+        assert_eq!(sanitize_local_redirect("https://evil.example/"), None);
+        assert_eq!(sanitize_local_redirect("//evil.example/"), None);
+        assert_eq!(sanitize_local_redirect("/ok\r\nSet-Cookie: a=1"), None);
+        assert_eq!(sanitize_local_redirect("/\\evil.example"), None);
     }
 }

@@ -162,11 +162,12 @@ impl Provider for MiaoshouProvider {
         // 幂等的注册奖励：新用户拿奖励，老用户返回「用户已注册」。
         let token = Self::current_token(account, cred)?;
         let mut headers = reqwest::header::HeaderMap::new();
-        let value = token.parse::<reqwest::header::HeaderValue>().unwrap();
+        let value = reqwest::header::HeaderValue::from_str(&token)
+            .map_err(|_| anyhow!("妙手登录令牌包含非法字符，请重新从本机导入"))?;
         headers.insert("X-Auth-Token", value.clone());
         headers.insert("access-token", value);
-        headers.insert("accept", "application/json".parse().unwrap());
-        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.insert("accept", reqwest::header::HeaderValue::from_static("application/json"));
+        headers.insert("content-type", reqwest::header::HeaderValue::from_static("application/json"));
 
         let body: Value = self
             .http
@@ -205,10 +206,11 @@ impl Provider for MiaoshouProvider {
     async fn quota(&self, account: &Account, cred: &Value) -> Result<Quota> {
         let token = Self::current_token(account, cred)?;
         let mut headers = reqwest::header::HeaderMap::new();
-        let value = token.parse::<reqwest::header::HeaderValue>().unwrap();
+        let value = reqwest::header::HeaderValue::from_str(&token)
+            .map_err(|_| anyhow!("妙手登录令牌包含非法字符，请重新从本机导入"))?;
         headers.insert("X-Auth-Token", value.clone());
         headers.insert("access-token", value);
-        headers.insert("accept", "application/json".parse().unwrap());
+        headers.insert("accept", reqwest::header::HeaderValue::from_static("application/json"));
 
         let balance: Value = self
             .http
