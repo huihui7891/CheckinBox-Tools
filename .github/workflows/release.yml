@@ -29,7 +29,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Verify tag matches package.json
@@ -85,7 +85,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Verify tag matches package.json
@@ -147,7 +147,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Download macOS artifact
         uses: actions/download-artifact@v4
@@ -263,10 +263,11 @@ jobs:
 
           # 镜像仓库是单向的：先把当前 commit 强制同步成 Gitee 的 master，
           # 再推 tag（Release 依赖同名 tag，tag 的 commit 必须在 Gitee 上）。
-          git remote remove gitee 2>/dev/null || true
-          git remote add gitee "https://${OWNER}:${GITEE_TOKEN}@gitee.com/${OWNER}/${REPO}.git"
-          retry_cmd git push --force gitee "HEAD:master"
-          retry_cmd git push --force gitee "refs/tags/${TAG}"
+          # 通过临时 Authorization header 传凭据，不把明文 token 写入 .git/config。
+          GITEE_BASIC_AUTH="$(printf '%s:%s' "${OWNER}" "${GITEE_TOKEN}" | base64 -w0)"
+          GITEE_URL="https://gitee.com/${OWNER}/${REPO}.git"
+          retry_cmd git -c "http.extraHeader=Authorization: Basic ${GITEE_BASIC_AUTH}" push --force "${GITEE_URL}" "HEAD:master"
+          retry_cmd git -c "http.extraHeader=Authorization: Basic ${GITEE_BASIC_AUTH}" push --force "${GITEE_URL}" "refs/tags/${TAG}"
 
           MAC_DMG="$(basename "$(ls release-artifacts/macos/*.dmg | head -n 1)")"
           MAC_TAR="$(basename "$(ls release-artifacts/macos/*.app.tar.gz | head -n 1)")"

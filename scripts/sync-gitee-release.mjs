@@ -169,15 +169,23 @@ async function ensureBranch() {
 }
 
 async function ensureRelease() {
-  const existing = await getJson(`${repoApi}/releases/tags/${tag}?${authQuery}`, true);
-  if (existing) {
-    log(`Release ${tag} 已存在（id=${existing.id}），复用`);
-    return existing;
-  }
-
   const body = notesFile
     ? fs.readFileSync(notesFile, "utf8").trim()
     : `CheckinBox ${tag}`;
+  const existing = await getJson(`${repoApi}/releases/tags/${tag}?${authQuery}`, true);
+  if (existing) {
+    log(`Release ${tag} 已存在（id=${existing.id}），同步更新发布说明`);
+    if (!dryRun && existing.id && existing.body !== body) {
+      await request("PATCH", `${repoApi}/releases/${existing.id}?${authQuery}`, {
+        tag_name: tag,
+        name: `CheckinBox ${tag}`,
+        body,
+        prerelease: false,
+      });
+    }
+    return existing;
+  }
+
   log(`创建 Release ${tag}`);
   const created = await request("POST", `${repoApi}/releases?${authQuery}`, {
     tag_name: tag,

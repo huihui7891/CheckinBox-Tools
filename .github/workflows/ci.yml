@@ -32,10 +32,15 @@ jobs:
       - name: Rust 测试
         run: cargo test --lib
         working-directory: src-tauri
+      - name: Rust 二进制编译检查
+        run: cargo check --bins
+        working-directory: src-tauri
       - name: 前端类型检查
         run: npx tsc --noEmit
       - name: 前端测试
         run: npm test
+      - name: 前端生产构建
+        run: npm run build
 
   macos:
     name: macOS（编译检查）
@@ -48,7 +53,7 @@ jobs:
         with:
           workspaces: src-tauri
       - name: cargo check（mac 目标）
-        run: cargo check --lib
+        run: cargo check --lib --bins
         working-directory: src-tauri
       # 只 check 不够：平台分支（`#[cfg(target_os = "macos")]`）在 Windows 上被整段编译掉，
       # Windows 跑的 `cargo test` 碰不到它们。mac 任务必须真的跑一遍，否则
