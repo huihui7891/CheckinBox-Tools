@@ -18,6 +18,7 @@ export function useCountUp(
     prevRef.current = target;
 
     if (target === null || target === undefined) {
+      setCharging(false);
       setDisplay(target);
       return;
     }
@@ -28,6 +29,7 @@ export function useCountUp(
       prefersReducedMotionNow() ||
       typeof requestAnimationFrame !== "function"
     ) {
+      setCharging(false);
       setDisplay(target);
       return;
     }

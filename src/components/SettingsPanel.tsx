@@ -660,7 +660,9 @@ export default function SettingsPanel({
                         aria-label={`${provider.name} 预警阈值`}
                         value={threshold}
                         onChange={(e) => {
-                          const v = Number(e.target.value);
+                          const raw = e.target.value.trim();
+                          if (raw === "") return;
+                          const v = Number(raw);
                           if (Number.isFinite(v) && v >= 0) {
                             onAlertChange(provider.id, Math.round(v));
                           }

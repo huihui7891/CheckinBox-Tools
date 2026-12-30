@@ -345,7 +345,7 @@ export default function AccountCard({
                 </span>
               )}
             </span>
-            <span className="acct-mini-sub" title={account.id}>
+            <span className="acct-mini-sub" title={masked ? subId : account.id}>
               {subId}
             </span>
           </span>

@@ -125,6 +125,20 @@ export function useUpdater(
     })();
   }, [config, patchConfig]);
 
+  const releasePluginUpdate = useCallback((next: Update | null) => {
+    const prev = pluginUpdateRef.current;
+    pluginUpdateRef.current = next;
+    if (prev && prev !== next) {
+      void prev.close().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      releasePluginUpdate(null);
+    };
+  }, [releasePluginUpdate]);
+
   const checkNow = useCallback(
     async (manual: boolean) => {
       if (checkingRef.current) return;
@@ -150,7 +164,6 @@ export function useUpdater(
         // 后续 downloadAndInstall 仍走插件原生逻辑（签名校验 + 进度事件）
         const result = new Update(metadata);
 
-        pluginUpdateRef.current = result;
         const dto: AvailableUpdate = {
           version: result.version,
           currentVersion: result.currentVersion,
@@ -159,20 +172,28 @@ export function useUpdater(
         };
         const skipped =
           configRef.current?.update?.skippedVersion === result.version;
-        setUpdate(dto);
-        setAction("available");
-        setProgress(0);
         const shouldOpen =
           manual ||
           (!skipped && !promptedRef.current.has(result.version));
         if (shouldOpen) {
+          releasePluginUpdate(result);
+          setUpdate(dto);
+          setAction("available");
+          setProgress(0);
           promptedRef.current.add(result.version);
           setDialogOpen(true);
           if (!manual) {
             notifyRef.current("ok", `发现新版本 v${result.version}`);
           }
         } else if (skipped && !manual) {
+          void result.close().catch(() => {});
+          releasePluginUpdate(null);
           setUpdate(null);
+        } else {
+          releasePluginUpdate(result);
+          setUpdate(dto);
+          setAction("available");
+          setProgress(0);
         }
         await patchConfig({ lastCheckAt: Math.floor(Date.now() / 1000) });
       } catch (reason) {
@@ -190,7 +211,7 @@ export function useUpdater(
         setChecking(false);
       }
     },
-    [patchConfig]
+    [patchConfig, releasePluginUpdate]
   );
 
   // 自动检查更新分两条路径：
@@ -246,11 +267,13 @@ export function useUpdater(
         } else if (event.event === "Progress") {
           downloadedRef.current += event.data.chunkLength;
           const total = contentLengthRef.current;
-          setProgress(
-            total > 0
-              ? Math.min(100, Math.round((downloadedRef.current / total) * 100))
-              : Math.min(95, progress + 1)
-          );
+          if (total > 0) {
+            setProgress(
+              Math.min(100, Math.round((downloadedRef.current / total) * 100))
+            );
+          } else {
+            setProgress((prev) => Math.min(95, prev + 1));
+          }
         } else {
           setProgress(100);
           setAction("installing");
@@ -264,7 +287,7 @@ export function useUpdater(
       setError(String(reason));
       notifyRef.current("err", `更新失败：${String(reason)}`);
     }
-  }, [installInfo?.installKind, patchConfig, progress]);
+  }, [installInfo?.installKind, patchConfig]);
 
   const restart = useCallback(async () => {
     try {
@@ -313,7 +336,7 @@ export function useUpdater(
         notifyRef.current("err", `保存自动检查设置失败：${String(reason)}`);
       }
     },
-    [patchConfig]
+    [patchConfig, releasePluginUpdate]
   );
 
   const setSource = useCallback(
@@ -324,7 +347,7 @@ export function useUpdater(
         notifyRef.current("err", `保存更新源失败：${String(reason)}`);
       }
     },
-    [patchConfig]
+    [patchConfig, releasePluginUpdate]
   );
 
   const openDialog = useCallback(() => {

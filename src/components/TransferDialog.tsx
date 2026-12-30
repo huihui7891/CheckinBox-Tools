@@ -65,8 +65,11 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
     setError(null);
     // 先让用户选保存位置：取消就整体放弃，不产生任何文件
     let target: string | null = null;
+    const effectivePlaintext = cockpit ? false : plaintext;
+    const effectivePassphrase =
+      cockpit || effectivePlaintext ? null : passphrase.trim() ? passphrase.trim() : null;
     try {
-      target = await api.pickTransferSavePath(plaintext, cockpit);
+      target = await api.pickTransferSavePath(effectivePlaintext, cockpit);
     } catch (cause) {
       setError(String(cause));
       return;
@@ -76,8 +79,8 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
     try {
       const result = await api.exportAccounts(
         target,
-        passphrase.trim() ? passphrase.trim() : null,
-        plaintext,
+        effectivePassphrase,
+        effectivePlaintext,
         cockpit,
       );
       setExportResult(result);
@@ -174,8 +177,14 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
               type="checkbox"
               checked={cockpit}
               onChange={(event) => {
-                setCockpit(event.target.checked);
-                if (!event.target.checked) setCockpitConfirmed(false);
+                const next = event.target.checked;
+                setCockpit(next);
+                if (next) {
+                  setPlaintext(false);
+                  setPlaintextConfirmed(false);
+                } else {
+                  setCockpitConfirmed(false);
+                }
               }}
             />
             <span>

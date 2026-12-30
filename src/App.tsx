@@ -538,8 +538,10 @@ export default function App() {
       setAuthSession(challenge.sessionId);
       setAuthProvider(providerId);
       setAuthUrl(challenge.authUrl);
+      const current = Date.now();
+      setNow(current);
       setAuthDeadline(
-        challenge.expiresInSecs ? Date.now() + challenge.expiresInSecs * 1000 : null,
+        challenge.expiresInSecs ? current + challenge.expiresInSecs * 1000 : null,
       );
       if (challenge.authUrl) {
         await api.openExternal(challenge.authUrl);
@@ -1753,7 +1755,7 @@ export default function App() {
                 {authLeft !== null && !authExpired && <>（{authLeft} 秒内有效）</>}
                 {authUrl && (
                   <>
-                    <button className="link" onClick={() => api.openExternal(authUrl)}>
+                    <button className="link" onClick={() => openWebsite(authUrl)}>
                       重新打开
                     </button>
                     用要登录的账号点「确认授权」。
