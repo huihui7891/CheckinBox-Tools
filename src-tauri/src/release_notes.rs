@@ -11,6 +11,14 @@ use crate::notifications::{self, NoticeKind};
 /// (版本号, 说明正文)。正文按行分段展示。
 const NOTES: &[(&str, &str)] = &[
     (
+        "0.4.3",
+        "涉及平台：全平台 · WorkBuddy（当前共覆盖 13 个平台）。\n\
+         新增：WorkBuddy 账号卡新增内置模型限流恢复倒计时（测试功能，纯本机只读观测、零消耗，到点自动消失）；新增社区致谢与共创页、侧栏 GitHub 快捷入口，首页公告改由后端直连拉取。\n\
+         修复：全平台稳定性与安全加固——补齐并发 401 续期单飞锁防掉线、消除非 ASCII 电脑名闪退、严格校验各平台签到响应、修复登录态回滚第 5 代误删、切号空 user_id 与已删账号复活。\n\
+         优化：启用生产 CSP、加固账号池与历史原子落盘及 macOS 外部命令超时；修复更新器下载进度、动画卡死、Windows 迁移按钮与打码悬浮细节；正式采用 GNU AGPL-3.0 协议。\n\
+         说明：直接覆盖安装或在应用内检查更新即可，账号池、备注与历史记录都会保留；遇到问题欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 反馈。",
+    ),
+    (
         "0.4.2",
         "涉及平台：全平台网络直连 · macOS 钥匙串 · WorkBuddy · 豆包（当前共覆盖 13 个平台）。\n\
          修复：macOS 钥匙串读取遇锁屏/认证异常时直接报错中止，写入去掉 -U 杜绝覆盖原主密钥（[Issue #16](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/16)），界面顶栏新增明确告警与「重新读取」入口。\n\
