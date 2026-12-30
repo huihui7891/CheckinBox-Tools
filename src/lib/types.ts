@@ -176,6 +176,15 @@ export interface TravelAccountState {
   nextCheckAtMs: number;
 }
 
+/** WorkBuddy / CodeBuddy 本机观测到的单模型限流冷却 */
+export interface ModelRateLimit {
+  modelId: string;
+  modelName: string;
+  resetAtMs: number;
+  source: string;
+  observedAtMs: number;
+}
+
 export interface TravelRunOutcome {
   status: "ok" | "busy" | "noAccounts";
   departed: number;
@@ -270,6 +279,8 @@ export interface AccountView {
   claimBlockedReason?: string | null;
   /** WorkBuddy 成长中心自动派猫状态（仅 WorkBuddy 有值） */
   travelStatus?: TravelAccountState | null;
+  /** WorkBuddy / CodeBuddy 本机观测到的模型限流冷却列表（仅 WorkBuddy 有值） */
+  modelRateLimits?: ModelRateLimit[];
 }
 
 /** 每日福利获取方式（与后端 ClaimMode 对应） */

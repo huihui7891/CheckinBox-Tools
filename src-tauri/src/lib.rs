@@ -100,6 +100,7 @@ pub fn run() {
             commands::set_cli_sync,
             commands::set_workbuddy_travel_enabled,
             commands::run_workbuddy_travel,
+            commands::workbuddy_model_limits,
             commands::set_auto_switch_config,
             commands::cancel_auto_switch,
             commands::confirm_auto_switch_now,

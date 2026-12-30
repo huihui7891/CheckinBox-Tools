@@ -393,6 +393,63 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refresh, uiRefreshSeconds]);
 
+  // WorkBuddy 本机模型限流实时同步（纯本地只读、零网络请求）：
+  // 窗口切回前台立即扫一次，且窗口可见时每 3 秒轻扫一次；仅在限流内容变化时更新 state。
+  const hasWorkbuddyAccounts =
+    overview?.accounts.some((a) => a.account.provider === "workbuddy") ?? false;
+  useEffect(() => {
+    if (!hasWorkbuddyAccounts) return;
+    let alive = true;
+    let inFlight = false;
+    const syncLimits = async () => {
+      if (!alive || inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      try {
+        const res = await api.workbuddyModelLimits();
+        if (!alive || !res || typeof res !== "object" || Array.isArray(res)) return;
+        setOverview((prev) => {
+          if (!prev) return prev;
+          let changed = false;
+          const nextAccounts = prev.accounts.map((acc) => {
+            if (acc.account.provider !== "workbuddy") return acc;
+            const next = res[acc.account.id] ?? [];
+            const curr = acc.modelRateLimits ?? [];
+            const same =
+              curr.length === next.length &&
+              curr.every(
+                (item, idx) =>
+                  item.modelId === next[idx].modelId &&
+                  item.modelName === next[idx].modelName &&
+                  item.resetAtMs === next[idx].resetAtMs &&
+                  item.source === next[idx].source
+              );
+            if (same) return acc;
+            changed = true;
+            return { ...acc, modelRateLimits: next };
+          });
+          return changed ? { ...prev, accounts: nextAccounts } : prev;
+        });
+      } catch {
+        // 本机限流扫描为纯只读增强，读取异常静默忽略，不打扰主流程
+      } finally {
+        inFlight = false;
+      }
+    };
+    const onWake = () => {
+      if (document.visibilityState !== "hidden") void syncLimits();
+    };
+    void syncLimits();
+    const timer = window.setInterval(() => void syncLimits(), 3000);
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [hasWorkbuddyAccounts]);
+
   // 首次进入主界面（首页）时自动展示功能引导；只弹一次
   const mainReady = launchDone && !!overview && !!config;
   useEffect(() => {

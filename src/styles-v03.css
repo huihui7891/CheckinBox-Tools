@@ -1797,6 +1797,59 @@ body {
   color: #f0b840;
 }
 
+/* WorkBuddy 卡片内：本机观测到的模型限流恢复倒计时（对齐 .acct-travel-line 轻量克制风格） */
+.acct-limit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+}
+
+.acct-limit-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.acct-limit-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-weight: 550;
+}
+
+.acct-limit-model::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+  background: color-mix(in srgb, #b8820a 78%, var(--text-3));
+}
+
+.acct-limit-countdown {
+  flex: none;
+  color: var(--text-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .acct-limit-model::before {
+  background: color-mix(in srgb, #e5b34b 78%, var(--text-3));
+}
+
 /* 平台面板顶栏外放「余额低自动切号」控制条与选项/风险弹窗 */
 .auto-switch-bar {
   margin-top: 10px;

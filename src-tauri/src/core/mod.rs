@@ -31,5 +31,6 @@ pub mod trae_session;
 pub mod transfer;
 pub mod tz;
 pub mod updater;
+pub mod wb_limits;
 pub mod wb_session;
 pub mod wb_travel;

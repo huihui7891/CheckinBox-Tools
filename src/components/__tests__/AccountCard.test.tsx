@@ -535,4 +535,32 @@ describe("AccountCard（方块卡片与快捷操作）", () => {
     expect(screen.getByText("派猫中 · 古镇客栈")).toBeInTheDocument();
     expect(screen.getByText(/预计 \d{2}:\d{2} 到站/)).toBeInTheDocument();
   });
+
+  it("WorkBuddy 卡片展示未过期的模型限流倒计时，自动过滤已过期条目", () => {
+    const now = Date.now();
+    renderCard({
+      account: { id: "wb-limit", provider: "workbuddy", label: "WorkBuddy 限流号", createdAt: 0, origin: "本机" },
+      providerName: "WorkBuddy",
+      modelRateLimits: [
+        {
+          modelId: "deepseek-v4.1-flash",
+          modelName: "DeepSeek-V4.1-Flash",
+          resetAtMs: now + 95_000,
+          source: "cli_log",
+          observedAtMs: now - 5_000,
+        },
+        {
+          modelId: "glm-5.3-flash",
+          modelName: "GLM-5.3-Flash",
+          resetAtMs: now - 10_000,
+          source: "desktop_session",
+          observedAtMs: now - 60_000,
+        },
+      ],
+    });
+    expect(screen.getByLabelText("模型限流恢复倒计时")).toBeInTheDocument();
+    expect(screen.getByText("DeepSeek-V4.1-Flash")).toBeInTheDocument();
+    expect(screen.getByText(/1分\d{2}秒 后恢复/)).toBeInTheDocument();
+    expect(screen.queryByText("GLM-5.3-Flash")).not.toBeInTheDocument();
+  });
 });

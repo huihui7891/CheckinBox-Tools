@@ -18,6 +18,7 @@ use crate::core::provider::{
 use crate::core::quota_history;
 use crate::core::scheduler::{self, SchedulerState};
 use crate::core::store::AccountStore;
+use crate::core::wb_limits;
 use crate::core::wb_travel;
 use crate::notifications::{self, Inbox, NoticeKind};
 use crate::providers::{minimax, qoder, trae};
@@ -286,6 +287,9 @@ pub struct AccountView {
     /// WorkBuddy 成长中心自动派猫状态（仅 WorkBuddy 有值）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub travel_status: Option<wb_travel::TravelAccountState>,
+    /// WorkBuddy / CodeBuddy 本机观测到的模型限流冷却列表（仅 WorkBuddy 有值）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_rate_limits: Vec<wb_limits::ModelRateLimit>,
 }
 
 /// 趋势上的一个点。
@@ -558,6 +562,32 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
     }
     let mut fetch_tasks = Vec::new();
     let stored_accounts = store.list();
+    // WorkBuddy / CodeBuddy 本机模型限流倒计时（纯本地只读扫描，带 10s 缓存）。
+    // 兼容历史账号池里非 uid 的旧 account.id：统一解析到真实 uid 后查表。
+    let has_workbuddy = stored_accounts.iter().any(|a| a.provider == "workbuddy");
+    let mut wb_uid_by_account_id: HashMap<String, String> = HashMap::new();
+    let mut wb_model_limits: HashMap<String, Vec<wb_limits::ModelRateLimit>> = HashMap::new();
+    if has_workbuddy {
+        for acc in stored_accounts.iter().filter(|a| a.provider == "workbuddy") {
+            let real_uid = store
+                .credential("workbuddy", &acc.id)
+                .ok()
+                .and_then(|cred| workbuddy::credential_uid(&cred))
+                .unwrap_or_else(|| acc.id.clone());
+            wb_uid_by_account_id.insert(acc.id.clone(), real_uid);
+        }
+        let wb_fallback_uid = client_login
+            .get("workbuddy")
+            .and_then(|opt| opt.as_ref())
+            .map(|c| {
+                wb_uid_by_account_id
+                    .get(&c.account_id)
+                    .cloned()
+                    .unwrap_or_else(|| c.account_id.clone())
+            });
+        wb_model_limits = wb_limits::active_limits_cached(wb_fallback_uid.as_deref());
+    }
+
     let total_stored = stored_accounts.len();
     let mut decrypt_failed = 0usize;
     let mut decrypt_error_sample: Option<String> = None;
@@ -729,6 +759,16 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
             None
         };
 
+        let model_rate_limits = if account.provider == "workbuddy" {
+            let uid_key = wb_uid_by_account_id
+                .get(&account.id)
+                .map(String::as_str)
+                .unwrap_or(account.id.as_str());
+            wb_model_limits.get(uid_key).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         accounts.push(AccountView {
             provider_name: provider.display_name().to_string(),
             accent: provider.accent().to_string(),
@@ -752,6 +792,7 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
             claim_mode,
             claim_blocked_reason: provider.claim_blocked_reason().map(str::to_string),
             travel_status,
+            model_rate_limits,
         });
     }
 
@@ -2404,6 +2445,49 @@ pub async fn set_workbuddy_travel_enabled(
         });
     }
     Ok(next)
+}
+
+/// 纯本地只读读取 WorkBuddy / CodeBuddy 活跃模型限流（按账号池 `account.id` 分组）。
+///
+/// 不发任何网络请求、不做反代；供前端在窗口切回前台或 3 秒轻量轮询时实时更新卡片倒计时。
+#[tauri::command]
+pub async fn workbuddy_model_limits(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, Vec<wb_limits::ModelRateLimit>>, String> {
+    let wb_accounts = {
+        let store = state.store.lock().unwrap();
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for acc in store.list_of("workbuddy") {
+            let real_uid = store
+                .credential("workbuddy", &acc.id)
+                .ok()
+                .and_then(|cred| workbuddy::credential_uid(&cred))
+                .unwrap_or_else(|| acc.id.clone());
+            pairs.push((acc.id, real_uid));
+        }
+        pairs
+    };
+    if wb_accounts.is_empty() {
+        return Ok(HashMap::new());
+    }
+    tokio::task::spawn_blocking(move || {
+        let fallback_uid = crate::core::client_switch::detect("workbuddy")
+            .ok()
+            .flatten()
+            .map(|d| d.account_id);
+        let by_uid = wb_limits::active_limits_fresh(fallback_uid.as_deref());
+        let mut by_account_id: HashMap<String, Vec<wb_limits::ModelRateLimit>> = HashMap::new();
+        for (account_id, real_uid) in wb_accounts {
+            if let Some(items) = by_uid.get(&real_uid) {
+                if !items.is_empty() {
+                    by_account_id.insert(account_id, items.clone());
+                }
+            }
+        }
+        by_account_id
+    })
+    .await
+    .map_err(|e| format!("读取模型限流状态失败：{e}"))
 }
 
 /// 手动执行 WorkBuddy 派猫同步（可指定单个账号或全部 WorkBuddy 账号）。

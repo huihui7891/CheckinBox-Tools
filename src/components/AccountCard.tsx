@@ -11,6 +11,12 @@ import { groupUsageKnown, quotaUsageKnown } from "../lib/credits";
 import { accountExpiryBadge } from "../lib/expiry";
 import { maskId, useMasked } from "../lib/mask";
 import { prefersReducedMotionNow } from "../lib/theme";
+import {
+  activeModelRateLimits,
+  formatRateLimitCountdown,
+  formatRateLimitResetClock,
+  rateLimitModelLabel,
+} from "../lib/rateLimit";
 import { useCountUp } from "../lib/useCountUp";
 import { webClaimUrlOf } from "../lib/webClaim";
 import CreditsDialog from "./CreditsDialog";
@@ -197,6 +203,7 @@ export default function AccountCard({
   const [remarkPrimaryDraft, setRemarkPrimaryDraft] = useState<RemarkPrimary>("label");
   const [remarkSaving, setRemarkSaving] = useState(false);
   const [remarkOpen, setRemarkOpen] = useState(false);
+  const [limitNow, setLimitNow] = useState(() => Date.now());
   const infoId = useId();
   const removeTitleId = useId();
   const remarkTitleId = useId();
@@ -212,6 +219,23 @@ export default function AccountCard({
   const remaining = view.quota?.totalRemaining;
   const { display: animatedRemaining, charging: balanceCharging } = useCountUp(remaining);
   const prevStateRef = useRef(state);
+  const rawModelLimits = view.modelRateLimits;
+  const activeLimits = activeModelRateLimits(rawModelLimits, limitNow);
+  const hasActiveLimits = activeLimits.length > 0;
+
+  // 新限流数据到达时同步一次当前时间；仅在存在未过期倒计时时开启唯一一个秒级定时器
+  useEffect(() => {
+    if (!rawModelLimits?.length) return;
+    setLimitNow(Date.now());
+  }, [rawModelLimits]);
+
+  useEffect(() => {
+    if (!hasActiveLimits) return;
+    const timer = window.setInterval(() => {
+      setLimitNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveLimits]);
 
   // 监测单张账号卡从可签到翻转到已签到，触发阴影抬升 + 绿色完成印章
   useEffect(() => {
@@ -438,6 +462,25 @@ export default function AccountCard({
             </div>
           );
         })()}
+        {account.provider === "workbuddy" && activeLimits.length > 0 && (
+          <div className="acct-limit-list" aria-label="模型限流恢复倒计时">
+            {activeLimits.map((item) => {
+              const label = rateLimitModelLabel(item);
+              const countdown = formatRateLimitCountdown(item.resetAtMs, limitNow);
+              const clock = formatRateLimitResetClock(item.resetAtMs, limitNow);
+              return (
+                <div
+                  key={`${item.modelId}-${item.resetAtMs}`}
+                  className="acct-limit-item"
+                  title={`模型 ${label} 已触发上限，预计 ${clock} 恢复`}
+                >
+                  <span className="acct-limit-model">{label}</span>
+                  <span className="acct-limit-countdown">{countdown} 后恢复</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="acct-footer" role="group" aria-label="账号操作">

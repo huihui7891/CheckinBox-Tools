@@ -16,6 +16,7 @@ import type {
   PlatformModelsResult,
   ImportedClientAccount,
   LogEntry,
+  ModelRateLimit,
   Notice,
   Overview,
   Quota,
@@ -52,6 +53,8 @@ export const api = {
     }),
   workbuddyCreditUsage: (accountId: string) =>
     invoke<CreditUsagePage>("workbuddy_credit_usage", { accountId }),
+  workbuddyModelLimits: () =>
+    invoke<Record<string, ModelRateLimit[]>>("workbuddy_model_limits"),
   importClientAccounts: (providerId: string) =>
     invoke<ImportedClientAccount[]>("import_client_accounts", { providerId }),
   beginDeviceAuth: (providerId: string) =>
