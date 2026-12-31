@@ -6,7 +6,7 @@ import { useMotion, useTheme, type ThemePref } from "../lib/theme";
 import { useCoverRitual, useCoverSound } from "../lib/coverRitual";
 import TimeInput from "./TimeInput";
 import BackupPanel from "./BackupPanel";
-import TransferDialog from "./TransferDialog";
+import TransferDialog, { type ExportFormat } from "./TransferDialog";
 import CreditsPanel from "./CreditsPanel";
 
 const GITHUB_REPO_URL = "https://github.com/skyblueeelabs/CheckinBox-Tools";
@@ -253,7 +253,11 @@ export default function SettingsPanel({
   const [uiCustomMode, setUiCustomMode] = useState(false);
   const [uiCustomDraft, setUiCustomDraft] = useState("45");
   /** 账号迁移对话框：null = 关闭 */
-  const [transferMode, setTransferMode] = useState<"export" | "import" | null>(null);
+  const [transferState, setTransferState] = useState<
+    | { mode: "import" }
+    | { mode: "export"; format: ExportFormat }
+    | null
+  >(null);
   const commitUiCustom = () => {
     const n = Number(uiCustomDraft);
     const seconds =
@@ -1056,24 +1060,59 @@ export default function SettingsPanel({
         {/* ---------- 账号迁移 ---------- */}
         <SetBlock
           title="账号迁移"
-          meta="换电脑导入 / 导出"
+          meta="换机备份 · Cockpit · Magpie"
           open={openBlocks.has("transfer")}
           onToggle={() => toggleBlock("transfer")}
         >
           <p className="set-hint">
-            导出的文件可以拿到另一台电脑导入。默认用口令加密，导入时输入同一口令即可；
-            导入前会自动给账号池留一份快照，可随时还原。
+            先选导出目标再弹窗操作：换电脑迁移默认口令加密，也支持按需导出明文给 Magpie 或 Cockpit Tools；导入前会自动留快照。
           </p>
-          <p className="set-hint">
-            只有 WorkBuddy / MiniMax Code / Qoder / CodeArts / ZCode / 豆包 / 妙手 的凭据能直接换机使用；
-            <b>Trae CN 的令牌按设备绑定</b>，只导出账号身份，导入后需要重新授权一次。
-          </p>
+          <div className="transfer-entry-grid">
+            <button
+              type="button"
+              className="transfer-entry-card"
+              onClick={() => setTransferState({ mode: "export", format: "native" })}
+            >
+              <span className="transfer-entry-title">
+                CheckinBox 备份包
+                <span className="transfer-entry-badge safe">加密</span>
+              </span>
+              <span className="transfer-entry-desc">口令加密 · 换电脑完整迁移</span>
+            </button>
+            <button
+              type="button"
+              className="transfer-entry-card"
+              onClick={() => setTransferState({ mode: "export", format: "magpie" })}
+            >
+              <span className="transfer-entry-title">
+                导出给 Magpie
+                <span className="transfer-entry-badge third">第三方 · 实验</span>
+              </span>
+              <span className="transfer-entry-desc">按协议适配 · 建议小号自测并反馈</span>
+            </button>
+            <button
+              type="button"
+              className="transfer-entry-card"
+              onClick={() => setTransferState({ mode: "export", format: "cockpit" })}
+            >
+              <span className="transfer-entry-title">
+                导出给 Cockpit
+                <span className="transfer-entry-badge third">第三方</span>
+              </span>
+              <span className="transfer-entry-desc">明文兼容包 · 4 平台批量迁移</span>
+            </button>
+          </div>
           <div className="set-row">
+            <div className="set-row-info">
+              <span className="set-row-title">从文件导入账号</span>
+              <span className="set-row-sub">支持 CheckinBox 迁移包、Cockpit 备份包与单平台 JSON</span>
+            </div>
             <div className="set-row-control">
-              <button className="btn small" onClick={() => setTransferMode("export")}>
-                导出账号…
-              </button>
-              <button className="btn small" onClick={() => setTransferMode("import")}>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => setTransferState({ mode: "import" })}
+              >
                 导入账号…
               </button>
             </div>
@@ -1142,10 +1181,11 @@ export default function SettingsPanel({
         </div>
       )}
       </div>
-      {transferMode && (
+      {transferState && (
         <TransferDialog
-          mode={transferMode}
-          onClose={() => setTransferMode(null)}
+          mode={transferState.mode}
+          initialExportFormat={transferState.mode === "export" ? transferState.format : "native"}
+          onClose={() => setTransferState(null)}
         />
       )}
     </section>

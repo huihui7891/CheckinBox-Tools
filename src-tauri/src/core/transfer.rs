@@ -1260,6 +1260,236 @@ pub fn parse_raw_array(text: &str, provider: &str) -> Result<ParsedBundle> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Magpie 兼容导出（仅导出，不监听端口、不转发模型流量）
+// ---------------------------------------------------------------------------
+
+/// 单个账号的 Magpie 导出候选视图（只含展示与状态信息，绝不含任何明文令牌）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieExportCandidate {
+    pub id: String,
+    pub provider: String,
+    pub label: String,
+    pub origin: String,
+    pub exportable: bool,
+    pub reason: Option<String>,
+    pub has_refresh_token: bool,
+}
+
+/// 当前支持直接导出给 Magpie「从文件导入账号…」的平台。
+pub fn is_magpie_export_provider(provider: &str) -> bool {
+    matches!(provider, "workbuddy" | "loomy" | "trae")
+}
+
+/// 评估某账号是否可安全导出为 Magpie 导入文件。
+pub fn magpie_export_candidate(
+    account: &crate::core::provider::Account,
+    cred: &Value,
+) -> MagpieExportCandidate {
+    let base = |exportable: bool, reason: Option<String>, has_refresh_token: bool| {
+        MagpieExportCandidate {
+            id: account.id.clone(),
+            provider: account.provider.clone(),
+            label: account.label.clone(),
+            origin: account.origin.clone(),
+            exportable,
+            reason,
+            has_refresh_token,
+        }
+    };
+    match account.provider.as_str() {
+        "workbuddy" => {
+            if !crate::providers::workbuddy::is_cn_account(cred) {
+                return base(false, Some("仅支持导出国内版 WorkBuddy 账号".into()), false);
+            }
+            let has_access = first_non_empty(cred, &["access_token", "token"]).is_some();
+            let has_refresh = first_non_empty(cred, &["refresh_token", "refreshToken"]).is_some();
+            if !has_access {
+                return base(false, Some("凭据中缺少可用登录令牌".into()), has_refresh);
+            }
+            base(true, None, has_refresh)
+        }
+        "loomy" => {
+            let has_session = first_non_empty(cred, &["session", "token", "access_token"]).is_some();
+            if !has_session {
+                return base(false, Some("凭据中缺少 Loomy 会话令牌".into()), false);
+            }
+            base(true, None, false)
+        }
+        "trae" => {
+            if cred["cred_source"].as_str() != Some("oauth") {
+                return base(
+                    false,
+                    Some("本机导入共享客户端实时登录态，导出给 Magpie 会踢掉官方客户端，请先改用「添加账号（浏览器授权）」".into()),
+                    false,
+                );
+            }
+            let missing = [
+                ("access_token", "登录令牌"),
+                ("refresh_token", "续期令牌"),
+                ("login_device_id", "设备号"),
+                ("machine_id", "机器标识"),
+                ("device_public_key_pem", "设备公钥"),
+                ("device_private_key_pem", "设备私钥"),
+            ]
+            .iter()
+            .find_map(|(key, name)| first_non_empty(cred, &[key]).is_none().then_some(*name));
+            if let Some(name) = missing {
+                return base(
+                    false,
+                    Some(format!("缺少设备绑定凭据（{name}），请重新进行浏览器授权")),
+                    first_non_empty(cred, &["refresh_token"]).is_some(),
+                );
+            }
+            base(true, None, true)
+        }
+        _ => base(false, Some("该平台暂不支持导出给 Magpie".into()), false),
+    }
+}
+
+/// 生成可直接交给 Magpie「从文件导入账号…」读取的明文 JSON 数组。
+///
+/// 字段严格对齐 `magpie-community/plugins` 对应插件的 `auth.import` 解析逻辑：
+/// - `workbuddy` (`@magpie-community/opencode-workbuddy-auth` `signInsIn`):
+///   `include_refresh = false` 时不写 `refresh_token`，Magpie 导入不会刷 RT、不踢 CheckinBox；
+///   `include_refresh = true` 时一并写入，导入瞬间 Magpie 会轮换 RT 完成续期权移交。
+/// - `loomy` (`@magpie-community/opencode-loomy-auth` `parseLoomyEntry`):
+///   写入 `session` / `userId` / `label` / 可选 `phone` / `expires`。
+/// - `trae` (`@magpie-community/opencode-trae-auth` `importEntryOf`):
+///   仅允许网页授权（`oauth`）账号，完整带上设备四件套（`deviceId` / `machineId` /
+///   `devicePublicKey` / `devicePrivateKey`）避免导入后刷新触发 `Token device not match`。
+pub fn build_magpie(
+    provider: &str,
+    accounts: &[(crate::core::provider::Account, Value)],
+    include_refresh: bool,
+) -> Result<(Value, Vec<String>)> {
+    if !is_magpie_export_provider(provider) {
+        bail!("暂不支持导出 {provider} 给 Magpie");
+    }
+    let mut rows = Vec::new();
+    let mut warnings = Vec::new();
+
+    for (account, cred) in accounts {
+        if account.provider != provider {
+            continue;
+        }
+        let candidate = magpie_export_candidate(account, cred);
+        if !candidate.exportable {
+            if let Some(reason) = candidate.reason {
+                warnings.push(format!("{} 已跳过：{reason}", account.label));
+            }
+            continue;
+        }
+
+        match provider {
+            "workbuddy" => {
+                let Some(access) = first_non_empty(cred, &["access_token", "token"]) else {
+                    continue;
+                };
+                let mut row = Map::new();
+                row.insert("access_token".into(), json!(access));
+                if include_refresh {
+                    if let Some(rt) = first_non_empty(cred, &["refresh_token", "refreshToken"]) {
+                        row.insert("refresh_token".into(), json!(rt));
+                        if let Some(rt_exp) = parse_ts_ms(&cred["refresh_expires_at"])
+                            .or_else(|| parse_ts_ms(&cred["refreshExpiresAt"]))
+                        {
+                            row.insert("refreshExpiresAt".into(), json!(rt_exp));
+                        }
+                    } else {
+                        warnings.push(format!(
+                            "{} 缺少续期令牌（refresh_token），仅导出了当前登录令牌",
+                            account.label
+                        ));
+                    }
+                }
+                let expires_ms = credential_expires_at_ms(cred);
+                if expires_ms > 0 {
+                    row.insert("expiresAt".into(), json!(expires_ms));
+                }
+                let uid = first_non_empty(cred, &["uid"]).unwrap_or(account.id.as_str());
+                if !uid.is_empty() {
+                    row.insert("uid".into(), json!(uid));
+                }
+                if !account.label.trim().is_empty() {
+                    row.insert("nickname".into(), json!(account.label.trim()));
+                }
+                if let Some(domain) = first_non_empty(cred, &["domain"]) {
+                    row.insert("domain".into(), json!(domain));
+                }
+                if let Some(ent) = first_non_empty(cred, &["enterprise_id", "enterpriseId"]) {
+                    row.insert("enterpriseId".into(), json!(ent));
+                }
+                rows.push(Value::Object(row));
+            }
+            "loomy" => {
+                let Some(session) = first_non_empty(cred, &["session", "token", "access_token"])
+                else {
+                    continue;
+                };
+                let mut row = Map::new();
+                row.insert("session".into(), json!(session));
+                let uid = first_non_empty(cred, &["user_id", "uid"]).unwrap_or(account.id.as_str());
+                if !uid.is_empty() {
+                    row.insert("userId".into(), json!(uid));
+                }
+                if !account.label.trim().is_empty() {
+                    row.insert("label".into(), json!(account.label.trim()));
+                }
+                if let Some(phone) = first_non_empty(cred, &["phone"]) {
+                    row.insert("phone".into(), json!(phone));
+                }
+                let expires_ms = credential_expires_at_ms(cred);
+                if expires_ms > 0 {
+                    row.insert("expires".into(), json!(expires_ms));
+                }
+                rows.push(Value::Object(row));
+            }
+            "trae" => {
+                let mut row = Map::new();
+                if !account.label.trim().is_empty() {
+                    row.insert("name".into(), json!(account.label.trim()));
+                }
+                let uid = first_non_empty(cred, &["user_id", "uid", "ide_user_id"])
+                    .unwrap_or(account.id.as_str());
+                if !uid.is_empty() {
+                    row.insert("uid".into(), json!(uid));
+                }
+                row.insert("token".into(), json!(cred["access_token"]));
+                row.insert("refreshToken".into(), json!(cred["refresh_token"]));
+                row.insert("deviceId".into(), json!(cred["login_device_id"]));
+                row.insert("machineId".into(), json!(cred["machine_id"]));
+                row.insert("devicePublicKey".into(), json!(cred["device_public_key_pem"]));
+                row.insert("devicePrivateKey".into(), json!(cred["device_private_key_pem"]));
+                if let Some(client_id) = first_non_empty(cred, &["client_id"]) {
+                    row.insert("clientId".into(), json!(client_id));
+                }
+                if let Some(host) = first_non_empty(cred, &["host"]) {
+                    row.insert("host".into(), json!(host));
+                }
+                row.insert("region".into(), json!("CN"));
+                let expires_ms = credential_expires_at_ms(cred);
+                if expires_ms > 0 {
+                    row.insert("expires".into(), json!(expires_ms));
+                }
+                if let Some(rt_exp) = parse_ts_ms(&cred["refresh_expires_at_ms"])
+                    .or_else(|| parse_ts_ms(&cred["refresh_expires_at"]))
+                {
+                    row.insert("refreshExpiresAt".into(), json!(rt_exp));
+                }
+                rows.push(Value::Object(row));
+            }
+            _ => {}
+        }
+    }
+
+    if rows.is_empty() {
+        bail!("所选账号中没有可导出给 Magpie 的有效凭据");
+    }
+    Ok((Value::Array(rows), warnings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1900,7 +2130,8 @@ mod tests {
     }
 
     #[test]
-    fn 导入时清掉机器相关字段() {        let entry = TransferAccount {
+    fn 导入时清掉机器相关字段() {
+        let entry = TransferAccount {
             id: "m1".into(),
             provider: "minimax".into(),
             credential: json!({"access_token": "a", "auth_file": "C:/x", "login_device_id": "1"}),
@@ -1911,5 +2142,137 @@ mod tests {
         assert!(cred.get("auth_file").is_none());
         assert!(cred.get("login_device_id").is_none());
         assert_eq!(cred["cred_source"], "import");
+    }
+
+    fn mk_account(provider: &str, id: &str, label: &str) -> crate::core::provider::Account {
+        crate::core::provider::Account {
+            id: id.into(),
+            provider: provider.into(),
+            label: label.into(),
+            created_at: 1_700_000_000,
+            last_used: None,
+            origin: "测试".into(),
+        }
+    }
+
+    #[test]
+    fn Magpie导出_WorkBuddy默认仅导AT且跳过国际站() {
+        let cn = (
+            mk_account("workbuddy", "u-cn", "国内测试号"),
+            json!({
+                "access_token": "wb-at-1",
+                "refresh_token": "wb-rt-1",
+                "expires_at": 1_800_000_000i64,
+                "uid": "u-cn",
+                "domain": "www.codebuddy.cn",
+                "enterprise_id": "ent-42",
+            }),
+        );
+        let intl = (
+            mk_account("workbuddy", "u-intl", "国际号"),
+            json!({
+                "access_token": "wb-at-intl",
+                "refresh_token": "wb-rt-intl",
+                "uid": "u-intl",
+                "domain": "www.codebuddy.ai",
+            }),
+        );
+
+        assert!(magpie_export_candidate(&cn.0, &cn.1).exportable);
+        assert!(!magpie_export_candidate(&intl.0, &intl.1).exportable);
+
+        // 仅导当前 Token：不含 refresh_token，不踢 CheckinBox
+        let (access_only, warnings) =
+            build_magpie("workbuddy", &[cn.clone(), intl.clone()], false).unwrap();
+        let arr = access_only.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["access_token"], "wb-at-1");
+        assert!(arr[0].get("refresh_token").is_none(), "默认模式绝不能写出 refresh_token");
+        assert_eq!(arr[0]["expiresAt"], 1_800_000_000_000i64);
+        assert_eq!(arr[0]["uid"], "u-cn");
+        assert_eq!(arr[0]["nickname"], "国内测试号");
+        assert_eq!(arr[0]["domain"], "www.codebuddy.cn");
+        assert_eq!(arr[0]["enterpriseId"], "ent-42");
+        assert!(warnings.iter().any(|w| w.contains("国际号")));
+
+        // 完整移交模式：写入 refresh_token
+        let (full, _) = build_magpie("workbuddy", &[cn], true).unwrap();
+        assert_eq!(full[0]["refresh_token"], "wb-rt-1");
+    }
+
+    #[test]
+    fn Magpie导出_Loomy输出对齐parseLoomyEntry() {
+        let acc = (
+            mk_account("loomy", "u-loomy", "讯飞测试号"),
+            json!({
+                "session": "loomy-sess-xyz",
+                "user_id": "u-loomy",
+                "phone": "13800138000",
+                "expires_at_ms": 1_800_000_000_000i64,
+            }),
+        );
+        let (out, warnings) = build_magpie("loomy", &[acc], false).unwrap();
+        assert!(warnings.is_empty());
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["session"], "loomy-sess-xyz");
+        assert_eq!(arr[0]["userId"], "u-loomy");
+        assert_eq!(arr[0]["label"], "讯飞测试号");
+        assert_eq!(arr[0]["phone"], "13800138000");
+        assert_eq!(arr[0]["expires"], 1_800_000_000_000i64);
+    }
+
+    #[test]
+    fn Magpie导出_Trae仅允许网页授权并保留设备四件套() {
+        let oauth_acc = (
+            mk_account("trae", "trae-hash-1", "Trae网页号"),
+            json!({
+                "cred_source": "oauth",
+                "user_id": "biz-123",
+                "access_token": "trae-jwt-1",
+                "refresh_token": "trae-rt-1",
+                "expires_at_ms": 1_800_000_000_000i64,
+                "refresh_expires_at_ms": 1_810_000_000_000i64,
+                "login_device_id": "123456789012345",
+                "machine_id": "a".repeat(64),
+                "device_public_key_pem": "-----BEGIN PUBLIC KEY-----\nPUB\n-----END PUBLIC KEY-----\n",
+                "device_private_key_pem": "-----BEGIN PRIVATE KEY-----\nPRIV\n-----END PRIVATE KEY-----\n",
+                "client_id": "ono9krqynydwx5",
+                "host": "api.trae.cn",
+            }),
+        );
+        let local_acc = (
+            mk_account("trae", "trae-hash-2", "Trae本机导入号"),
+            json!({
+                "cred_source": "client_import",
+                "user_id": "biz-456",
+                "access_token": "trae-jwt-2",
+                "refresh_token": "trae-rt-2",
+                "login_device_id": "123456789012345",
+                "machine_id": "b".repeat(64),
+                "device_public_key_pem": "PUB",
+                "device_private_key_pem": "PRIV",
+            }),
+        );
+
+        let local_cand = magpie_export_candidate(&local_acc.0, &local_acc.1);
+        assert!(!local_cand.exportable);
+        assert!(local_cand.reason.unwrap().contains("本机导入"));
+
+        let (out, warnings) = build_magpie("trae", &[oauth_acc, local_acc], true).unwrap();
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["name"], "Trae网页号");
+        assert_eq!(arr[0]["uid"], "biz-123");
+        assert_eq!(arr[0]["token"], "trae-jwt-1");
+        assert_eq!(arr[0]["refreshToken"], "trae-rt-1");
+        assert_eq!(arr[0]["deviceId"], "123456789012345");
+        assert_eq!(arr[0]["machineId"], "a".repeat(64));
+        assert!(arr[0]["devicePublicKey"].as_str().unwrap().contains("BEGIN PUBLIC KEY"));
+        assert!(arr[0]["devicePrivateKey"].as_str().unwrap().contains("BEGIN PRIVATE KEY"));
+        assert_eq!(arr[0]["clientId"], "ono9krqynydwx5");
+        assert_eq!(arr[0]["host"], "api.trae.cn");
+        assert_eq!(arr[0]["region"], "CN");
+        assert!(warnings.iter().any(|w| w.contains("Trae本机导入号")));
     }
 }

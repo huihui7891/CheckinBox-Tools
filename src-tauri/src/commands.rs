@@ -4023,6 +4023,158 @@ pub async fn pick_transfer_save_path(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// 列出某平台可用于导出给 Magpie 的候选账号（绝不返回任何明文令牌）。
+#[tauri::command]
+pub async fn list_magpie_export_candidates(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<Vec<crate::core::transfer::MagpieExportCandidate>, String> {
+    if !crate::core::transfer::is_magpie_export_provider(&provider) {
+        return Err(format!("暂不支持导出 {} 给 Magpie", transfer_provider_name(&provider)));
+    }
+    let store = state.store.lock().unwrap();
+    let mut out = Vec::new();
+    for account in store.list_of(&provider) {
+        match store.credential(&account.provider, &account.id) {
+            Ok(cred) => out.push(crate::core::transfer::magpie_export_candidate(&account, &cred)),
+            Err(err) => out.push(crate::core::transfer::MagpieExportCandidate {
+                id: account.id,
+                provider: account.provider,
+                label: account.label,
+                origin: account.origin,
+                exportable: false,
+                reason: Some(format!("本机凭据读取失败：{err}")),
+                has_refresh_token: false,
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// 「另存为」对话框：为 Magpie 导出文件选落盘路径。
+#[tauri::command]
+pub async fn pick_magpie_export_save_path(
+    window: tauri::WebviewWindow,
+    provider: String,
+) -> Result<Option<String>, String> {
+    if !crate::core::transfer::is_magpie_export_provider(&provider) {
+        return Err(format!("暂不支持导出 {} 给 Magpie", transfer_provider_name(&provider)));
+    }
+    use tauri_plugin_dialog::DialogExt;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M");
+    let suggested = format!("magpie-{provider}-{stamp}.json");
+    let (send, receive) = tokio::sync::oneshot::channel();
+    #[allow(unused_mut)]
+    let mut builder = window.dialog();
+    let mut picker = builder
+        .file()
+        .set_parent(&window)
+        .set_title("导出账号给 Magpie")
+        .set_file_name(&suggested)
+        .add_filter("Magpie 账号导入文件", &["json"]);
+    if let Some(dir) = default_export_dir() {
+        picker = picker.set_directory(dir);
+    }
+    picker.save_file(move |path| {
+        let _ = send.send(path);
+    });
+    let Some(selected) = receive.await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let mut path = selected.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() {
+        path.set_extension("json");
+    }
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// 导出指定平台的已勾选账号为 Magpie 可导入的明文 JSON 文件。
+#[tauri::command]
+pub async fn export_accounts_for_magpie(
+    state: State<'_, AppState>,
+    provider: String,
+    account_ids: Vec<String>,
+    include_refresh: bool,
+    path: Option<String>,
+) -> Result<ExportOutcome, String> {
+    if !crate::core::transfer::is_magpie_export_provider(&provider) {
+        return Err(format!("暂不支持导出 {} 给 Magpie", transfer_provider_name(&provider)));
+    }
+    let selected_ids: std::collections::HashSet<String> = account_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if selected_ids.is_empty() {
+        return Err("请至少勾选一个要导出的账号".into());
+    }
+
+    let (selected, decrypt_warnings): (Vec<(crate::core::provider::Account, serde_json::Value)>, Vec<String>) = {
+        let store = state.store.lock().unwrap();
+        let mut items = Vec::new();
+        let mut errs = Vec::new();
+        for account in store.list_of(&provider) {
+            if !selected_ids.contains(&account.id) {
+                continue;
+            }
+            match store.credential(&account.provider, &account.id) {
+                Ok(cred) => items.push((account, cred)),
+                Err(err) => errs.push(format!("{} 本机凭据读取失败，未导出：{err}", account.label)),
+            }
+        }
+        (items, errs)
+    };
+    if selected.is_empty() {
+        return Err("未找到所选账号，请刷新列表后重试".into());
+    }
+
+    let (bundle, mut warnings) =
+        crate::core::transfer::build_magpie(&provider, &selected, include_refresh)
+            .map_err(|e| e.to_string())?;
+    warnings.extend(decrypt_warnings);
+
+    match provider.as_str() {
+        "workbuddy" if !include_refresh => warnings.push(
+            "已按「仅当前 Token」模式导出（不含 refresh_token）：在 Magpie 的 WorkBuddy 卡片点击「从文件导入账号…」即可；不会顶掉 CheckinBox，令牌到期后重新导出即可；文件含明文凭据，用完请立即删除".into(),
+        ),
+        "workbuddy" => warnings.push(
+            "已按「完整移交」模式导出（含 refresh_token）：在 Magpie 的 WorkBuddy 卡片点击「从文件导入账号…」后，Magpie 会立刻轮换续期令牌，CheckinBox 里对应账号的登录态会随之失效，建议导入后在 CheckinBox 移除或停用；文件含明文凭据，用完请立即删除".into(),
+        ),
+        "loomy" => warnings.push(
+            "请在 Magpie 的 Loomy 卡片点击「从文件导入账号…」导入此文件（14 天会话令牌，到期后重新导出即可）；文件含明文凭据，用完请立即删除".into(),
+        ),
+        "trae" => warnings.push(
+            "已附带设备绑定凭据与续期令牌：请在 Magpie 的 Trae CN 卡片点击「从文件导入账号…」导入；一旦 Magpie 续期轮换令牌，CheckinBox 原账号会失效；Trae CN 在 Magpie 侧仍属实验性，建议先用单个小号测试，文件用完请立即删除".into(),
+        ),
+        _ => {}
+    }
+
+    let path = match path.map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) {
+        Some(path) => path,
+        None => {
+            let dir = crate::core::paths::data_dir().join("exports");
+            crate::core::paths::ensure_dir(&dir).map_err(|e| e.to_string())?;
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M");
+            dir.join(format!("magpie-{provider}-{stamp}.json"))
+        }
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            crate::core::paths::ensure_dir(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let text = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("写入导出文件失败：{e}"))?;
+    let exported = bundle.as_array().map(|a| a.len()).unwrap_or(0);
+    Ok(ExportOutcome {
+        path: path.to_string_lossy().into_owned(),
+        accounts: exported,
+        encrypted: false,
+        format: format!("magpie:{provider}"),
+        warnings,
+    })
+}
+
 /// 选一个导入文件（复用已有的文件选择插件）。
 #[tauri::command]
 pub async fn pick_transfer_file(window: tauri::WebviewWindow) -> Result<Option<String>, String> {

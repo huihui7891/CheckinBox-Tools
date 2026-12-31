@@ -651,13 +651,26 @@ export interface AuthChallenge {
 export interface ExportOutcome {
   /** 落盘路径 */
   path: string;
-  /** 写进文件的账号数（cockpit 格式可能少于池内总数） */
+  /** 写进文件的账号数（cockpit / magpie 格式可能少于池内总数） */
   accounts: number;
   /** 是否口令加密 */
   encrypted: boolean;
-  /** native / cockpit */
+  /** native / cockpit / magpie:<provider> */
   format: string;
   warnings: string[];
+}
+
+export type MagpieExportProvider = "workbuddy" | "loomy" | "trae";
+
+/** Magpie 导出候选账号（只含展示与资格状态，不含任何明文令牌） */
+export interface MagpieExportCandidate {
+  id: string;
+  provider: string;
+  label: string;
+  origin: string;
+  exportable: boolean;
+  reason?: string | null;
+  hasRefreshToken: boolean;
 }
 
 /** 导入预览里的一条账号 */

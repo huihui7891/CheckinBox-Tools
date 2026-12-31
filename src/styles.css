@@ -4222,14 +4222,14 @@ button:disabled {
   background: color-mix(in srgb, var(--blue) 7%, var(--surface));
 }
 
-/* ---------- 账号迁移对话框（导入 / 导出） ---------- */
+/* ---------- 账号迁移对话框（iOS Sheet 风格：导入 / 导出） ---------- */
 .transfer-dialog {
-  width: min(620px, calc(100vw - 48px));
+  width: min(560px, calc(100vw - 44px));
   max-height: min(86vh, 720px);
   padding: 0;
   color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--bg);
+  border: none;
   border-radius: var(--r-xl);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -4239,49 +4239,78 @@ button:disabled {
   flex-direction: column;
 }
 .transfer-dialog::backdrop {
-  background: rgb(11 11 13 / 32%);
+  background: rgba(11, 11, 13, 0.34);
+  backdrop-filter: blur(4px);
 }
 .transfer-head {
+  flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px 12px;
+  padding: 18px 20px 14px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.transfer-head h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 650;
-}
-.transfer-body {
+.transfer-head-title {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 20px 18px;
-  overflow: auto;
+  min-width: 0;
+}
+.transfer-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.transfer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.transfer-body .set-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
 }
 .transfer-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-2);
 }
 .transfer-field input,
 .transfer-field select {
-  height: 32px;
-  padding: 0 10px;
-  font-size: 13px;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13.5px;
   color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--line-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: var(--r-sm);
+  box-shadow: var(--shadow-sm);
   outline: none;
+  transition: border-color 0.14s var(--ease-out), box-shadow 0.14s var(--ease-out);
 }
 .transfer-field input:focus,
 .transfer-field select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(11, 11, 13, 0.06);
+}
+.transfer-field input:disabled {
+  background: var(--surface-2);
+  color: var(--text-3);
+  box-shadow: none;
 }
 .transfer-file {
   display: flex;
@@ -4291,84 +4320,487 @@ button:disabled {
   flex: 1;
   min-width: 0;
 }
+/* 统一 iOS 圆形复选框 */
+.transfer-check input[type="checkbox"],
+.transfer-account-pick input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-2);
+  background: var(--surface);
+  cursor: pointer;
+  position: relative;
+  transition: background 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
+}
+.transfer-check input[type="checkbox"]:checked,
+.transfer-account-pick input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.transfer-check input[type="checkbox"]:checked::after,
+.transfer-account-pick input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 2.5px;
+  width: 5px;
+  height: 8.5px;
+  border: solid #fff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(42deg);
+}
+.transfer-check-strong input[type="checkbox"]:checked {
+  background: var(--red);
+  border-color: var(--red);
+}
+.transfer-account-pick input[type="checkbox"]:disabled {
+  background: var(--surface-2);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
 .transfer-check {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
   font-size: 12.5px;
   color: var(--text-2);
-  line-height: 1.5;
+  line-height: 1.55;
+  cursor: pointer;
 }
 .transfer-check .warn,
 .transfer-warn {
-  color: var(--warn, #b45309);
+  margin: 0;
+  color: #b45309;
 }
 .transfer-error {
   margin: 0;
+  padding: 10px 12px;
   font-size: 12.5px;
-  color: var(--danger, #b91c1c);
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 7%, var(--surface));
+  border-radius: var(--r-sm);
 }
 .transfer-actions {
   display: flex;
   align-items: center;
   gap: 10px;
 }
+/* iOS Inset Grouped List */
 .transfer-list {
   display: flex;
   flex-direction: column;
-  max-height: 240px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  max-height: 216px;
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-sm);
 }
 .transfer-item {
   display: grid;
   grid-template-columns: 1fr auto auto;
   gap: 10px;
   align-items: center;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  border-bottom: 1px solid var(--line);
+  padding: 10px 14px;
+  font-size: 13px;
+  position: relative;
+  transition: background 0.12s var(--ease-out);
 }
-.transfer-item:last-child {
-  border-bottom: none;
+.transfer-item + .transfer-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--line);
 }
 .transfer-item.muted {
-  opacity: 0.62;
+  opacity: 0.56;
 }
 .transfer-item-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
 }
 .transfer-item-provider {
   color: var(--text-3);
+  font-size: 12px;
 }
 .transfer-item-status {
-  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
 }
 .transfer-item-status.warn {
-  color: var(--warn, #b45309);
+  color: #b45309;
+  background: color-mix(in srgb, var(--orange) 13%, transparent);
+}
+/* 设置页「账号迁移」三张纯白 iOS 入口卡（浮在浅灰 .set-block 上） */
+.transfer-entry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 4px 0 6px;
+}
+@media (max-width: 640px) {
+  .transfer-entry-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.transfer-entry-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    transform 0.14s var(--ease-out),
+    box-shadow 0.14s var(--ease-out),
+    border-color 0.14s var(--ease-out);
+}
+.transfer-entry-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--line-2);
+  box-shadow: var(--shadow);
+}
+.transfer-entry-card:active {
+  transform: scale(0.985);
+}
+.transfer-entry-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.transfer-entry-badge {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+}
+.transfer-entry-badge.safe {
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  color: var(--green);
+}
+.transfer-entry-badge.third {
+  background: color-mix(in srgb, var(--orange) 15%, transparent);
+  color: #b45309;
+}
+.transfer-entry-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+/* 弹窗顶部导出方式 iOS Segmented Control */
+.transfer-tabs {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--surface-3);
+  border-radius: var(--r-sm);
+  width: fit-content;
+}
+.transfer-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+  transition: color 0.14s var(--ease-out), background 0.14s var(--ease-out), box-shadow 0.14s var(--ease-out);
+}
+.transfer-tab-badge {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: #b45309;
+}
+.transfer-tab:hover {
+  color: var(--text);
+}
+.transfer-tab.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+/* 弹窗内分区与平台胶囊小 Tab */
+.transfer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.transfer-section-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+  padding-left: 2px;
+}
+.transfer-section-label b {
+  color: var(--text);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.transfer-pill-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.transfer-pill-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    background 0.14s var(--ease-out),
+    color 0.14s var(--ease-out),
+    transform 0.12s var(--ease-out),
+    box-shadow 0.14s var(--ease-out);
+}
+.transfer-pill-tab:hover {
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.transfer-pill-tab:active {
+  transform: scale(0.97);
+}
+.transfer-pill-tab.active {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(11, 11, 13, 0.16);
+}
+.transfer-pill-badge {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: #b45309;
+}
+.transfer-pill-tab.active .transfer-pill-badge {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+/* WorkBuddy 两格纯白 iOS 选择卡 */
+.transfer-mode-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.transfer-mode-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 11px 13px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: none;
+  border-radius: var(--r);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: box-shadow 0.14s var(--ease-out), transform 0.12s var(--ease-out);
+}
+.transfer-mode-card:hover {
+  box-shadow: var(--shadow);
+}
+.transfer-mode-card:active {
+  transform: scale(0.985);
+}
+.transfer-mode-card.active {
+  box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow-sm);
+}
+.transfer-mode-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.transfer-mode-tag {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 13%, transparent);
+  color: var(--green);
+}
+.transfer-mode-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+/* 账号列表头 */
+.transfer-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.transfer-list-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.transfer-list-ops .btn.small {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  color: var(--blue);
+  background: transparent;
+}
+.transfer-list-ops .btn.small:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+}
+/* 第三方导出 iOS 警示免责卡片 */
+.transfer-disclaimer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--red) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--red) 20%, transparent);
+  border-radius: var(--r);
+}
+.transfer-disclaimer-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--red);
+}
+.transfer-disclaimer-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.transfer-disclaimer-list b {
+  color: var(--text);
+}
+.transfer-check-strong {
+  padding: 11px 14px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--red) 22%, var(--line));
+  border-radius: var(--r);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+.transfer-check-strong .warn {
+  color: var(--text);
+}
+.btn.warn-primary {
+  background: var(--red);
+  color: #fff;
+}
+.btn.warn-primary:hover:not(:disabled) {
+  background: #bf3023;
+}
+.transfer-account-pick {
+  grid-template-columns: auto 1fr auto;
+  cursor: pointer;
+}
+.transfer-account-pick:hover:not(.muted) {
+  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+}
+.transfer-account-pick.muted {
+  cursor: not-allowed;
+}
+.transfer-item-reason {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-3);
+  white-space: normal;
+  line-height: 1.4;
+}
+.transfer-list-empty {
+  margin: 0;
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--text-3);
 }
 .transfer-result {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   font-size: 12.5px;
-  background: var(--surface-2);
-  border-radius: var(--r-md);
+  background: var(--surface);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-sm);
+}
+.transfer-result p {
+  margin: 0;
 }
 .transfer-result code {
+  font-family: var(--mono);
   font-size: 11.5px;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
   word-break: break-all;
   color: var(--text-2);
 }
 .transfer-foot {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 6px;
+  padding: 12px 20px 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
 }
 
 /* ---------- 设置：说明块（跨两列） ---------- */

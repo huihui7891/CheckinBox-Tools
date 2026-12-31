@@ -28,6 +28,8 @@ import type {
   ExportOutcome,
   ImportPreview,
   ImportOutcome,
+  MagpieExportCandidate,
+  MagpieExportProvider,
 } from "./types";
 
 export const api = {
@@ -189,6 +191,22 @@ export const api = {
     plaintext: boolean,
     cockpit: boolean,
   ) => invoke<ExportOutcome>("export_accounts", { path, passphrase, plaintext, cockpit }),
+  listMagpieExportCandidates: (provider: MagpieExportProvider) =>
+    invoke<MagpieExportCandidate[]>("list_magpie_export_candidates", { provider }),
+  pickMagpieExportSavePath: (provider: MagpieExportProvider) =>
+    invoke<string | null>("pick_magpie_export_save_path", { provider }),
+  exportAccountsForMagpie: (
+    provider: MagpieExportProvider,
+    accountIds: string[],
+    includeRefresh: boolean,
+    path: string,
+  ) =>
+    invoke<ExportOutcome>("export_accounts_for_magpie", {
+      provider,
+      accountIds,
+      includeRefresh,
+      path,
+    }),
   pickTransferFile: () => invoke<string | null>("pick_transfer_file"),
   previewAccountsImport: (path: string, passphrase: string | null, platform: string | null) =>
     invoke<ImportPreview>("preview_accounts_import", { path, passphrase, platform }),

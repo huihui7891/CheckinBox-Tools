@@ -1,11 +1,20 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
-import type { ExportOutcome, ImportOutcome, ImportPreview } from "../lib/types";
+import type {
+  ExportOutcome,
+  ImportOutcome,
+  ImportPreview,
+  MagpieExportCandidate,
+  MagpieExportProvider,
+} from "../lib/types";
 
 type Mode = "export" | "import";
+export type ExportFormat = "native" | "cockpit" | "magpie";
 
 interface Props {
   mode: Mode;
+  /** 导出弹窗的初始目标格式（由外层入口直接指定，仍可在弹窗顶部快速切换） */
+  initialExportFormat?: ExportFormat;
   onClose: () => void;
   /** 导入成功后通知外层刷新账号列表 */
   onImported?: () => void;
@@ -20,27 +29,63 @@ const PLATFORM_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "trae", label: "单平台导出 → Trae CN" },
 ];
 
+const EXPORT_FORMAT_TABS: Array<{ value: ExportFormat; label: string; badge?: string }> = [
+  { value: "native", label: "CheckinBox 备份" },
+  { value: "magpie", label: "Magpie", badge: "实验" },
+  { value: "cockpit", label: "Cockpit Tools" },
+];
+
+const MAGPIE_PROVIDER_TABS: Array<{
+  value: MagpieExportProvider;
+  label: string;
+  badge?: string;
+}> = [
+  { value: "workbuddy", label: "WorkBuddy" },
+  { value: "loomy", label: "讯飞 Loomy" },
+  { value: "trae", label: "Trae CN", badge: "实验" },
+];
+
+function dialogTitle(mode: Mode, format: ExportFormat): string {
+  if (mode === "import") return "导入账号";
+  if (format === "magpie") return "导出给 Magpie";
+  if (format === "cockpit") return "导出给 Cockpit Tools";
+  return "导出 CheckinBox 备份包";
+}
+
 /**
- * 账号迁移对话框：导出 / 导入两步走。
+ * 账号迁移对话框：导出 / 导入。
  *
  * 安全约定（对应 docs/account-transfer.md）：
- * - 导出默认**必须**设口令（PBKDF2 + AES-256-GCM）；明文导出要勾两次确认；
- * - 导入先预览（谁会进来、谁需要重新授权、谁已存在），确认后才写库；
- * - Trae 这类设备绑定账号只保留身份，导入时会列进「需重新授权」，不造假登录态。
+ * - 原生导出默认**必须**设口令（PBKDF2 + AES-256-GCM）；明文 / 第三方兼容导出须显式确认风险；
+ * - Magpie 导出按单平台勾选账号生成对方 `auth.import` 可读的 JSON，不监听端口、不转发流量；
+ * - 导入先预览（谁会进来、谁需要重新授权、谁已存在），确认后才写库。
  */
-export default function TransferDialog({ mode, onClose, onImported }: Props) {
+export default function TransferDialog({
+  mode,
+  initialExportFormat = "native",
+  onClose,
+  onImported,
+}: Props) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // 导出状态
+  const [exportFormat, setExportFormat] = useState<ExportFormat>(initialExportFormat);
   const [passphrase, setPassphrase] = useState("");
   const [plaintext, setPlaintext] = useState(false);
   const [plaintextConfirmed, setPlaintextConfirmed] = useState(false);
-  const [cockpit, setCockpit] = useState(false);
   const [cockpitConfirmed, setCockpitConfirmed] = useState(false);
   const [exportResult, setExportResult] = useState<ExportOutcome | null>(null);
+
+  // Magpie 导出状态
+  const [magpieProvider, setMagpieProvider] = useState<MagpieExportProvider>("workbuddy");
+  const [magpieCandidates, setMagpieCandidates] = useState<MagpieExportCandidate[]>([]);
+  const [magpieLoading, setMagpieLoading] = useState(false);
+  const [magpieSelectedIds, setMagpieSelectedIds] = useState<string[]>([]);
+  const [magpieIncludeRefresh, setMagpieIncludeRefresh] = useState(false);
+  const [magpieConfirmed, setMagpieConfirmed] = useState(false);
 
   // 导入状态
   const [path, setPath] = useState<string | null>(null);
@@ -61,9 +106,95 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
     return () => element.removeEventListener("cancel", onCancel);
   }, [onClose]);
 
+  useEffect(() => {
+    setExportFormat(initialExportFormat);
+  }, [initialExportFormat]);
+
+  // 切到 Magpie 模式或更换目标平台时，拉取该平台的导出候选账号（不含任何明文令牌）
+  useEffect(() => {
+    if (mode !== "export" || exportFormat !== "magpie") return;
+    let cancelled = false;
+    setMagpieLoading(true);
+    setError(null);
+    setMagpieSelectedIds([]);
+    setExportResult(null);
+    void api
+      .listMagpieExportCandidates(magpieProvider)
+      .then((list) => {
+        if (!cancelled) setMagpieCandidates(list);
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setMagpieCandidates([]);
+          setError(String(cause));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMagpieLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, exportFormat, magpieProvider]);
+
+  const switchExportFormat = (next: ExportFormat) => {
+    if (next === exportFormat) return;
+    setExportFormat(next);
+    setError(null);
+    setExportResult(null);
+    if (next !== "native") {
+      setPlaintext(false);
+      setPlaintextConfirmed(false);
+    }
+    if (next !== "cockpit") {
+      setCockpitConfirmed(false);
+    }
+    if (next !== "magpie") {
+      setMagpieConfirmed(false);
+    }
+  };
+
+  const toggleMagpieAccount = (id: string) => {
+    setMagpieSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const exportableMagpieIds = magpieCandidates
+    .filter((item) => item.exportable)
+    .map((item) => item.id);
+
   const runExport = async () => {
     setError(null);
-    // 先让用户选保存位置：取消就整体放弃，不产生任何文件
+    if (exportFormat === "magpie") {
+      let target: string | null = null;
+      try {
+        target = await api.pickMagpieExportSavePath(magpieProvider);
+      } catch (cause) {
+        setError(String(cause));
+        return;
+      }
+      if (!target) return;
+      setBusy(true);
+      try {
+        const includeRefresh =
+          magpieProvider === "workbuddy" ? magpieIncludeRefresh : magpieProvider === "trae";
+        const result = await api.exportAccountsForMagpie(
+          magpieProvider,
+          magpieSelectedIds,
+          includeRefresh,
+          target,
+        );
+        setExportResult(result);
+      } catch (cause) {
+        setError(String(cause));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    const cockpit = exportFormat === "cockpit";
     let target: string | null = null;
     const effectivePlaintext = cockpit ? false : plaintext;
     const effectivePassphrase =
@@ -99,7 +230,6 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
       setPath(picked);
       setPreview(null);
       setImportResult(null);
-      // 先按当前口令试解析：cockpit 包没有密码也能读，加密包会提示需要密码
       await loadPreview(picked, passphrase, platform);
     } catch (cause) {
       setError(String(cause));
@@ -129,7 +259,12 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.importAccounts(path, passphrase.trim() || null, overwrite, platform || null);
+      const result = await api.importAccounts(
+        path,
+        passphrase.trim() || null,
+        overwrite,
+        platform || null,
+      );
       setImportResult(result);
       onImported?.();
     } catch (cause) {
@@ -142,73 +277,74 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
   const importable = preview?.entries.filter((entry) => !entry.requiresReauth) ?? [];
   const reauthCount = preview?.entries.filter((entry) => entry.requiresReauth).length ?? 0;
 
+  const exportDisabled =
+    busy ||
+    (exportFormat === "cockpit"
+      ? !cockpitConfirmed
+      : exportFormat === "magpie"
+        ? magpieLoading || magpieSelectedIds.length === 0 || !magpieConfirmed
+        : plaintext
+          ? !plaintextConfirmed
+          : passphrase.trim().length < 6);
+
+  const isThirdPartyExport = exportFormat === "cockpit" || exportFormat === "magpie";
+
+  const exportButtonLabel = busy
+    ? "导出中…"
+    : exportFormat === "magpie" && magpieSelectedIds.length > 0
+      ? `确认风险并导出 ${magpieSelectedIds.length} 个账号…`
+      : isThirdPartyExport
+        ? "确认风险并导出…"
+        : "导出到文件";
+
   return (
     <dialog ref={ref} className="transfer-dialog" aria-labelledby={titleId}>
       <header className="transfer-head">
-        <h3 id={titleId}>{mode === "export" ? "导出账号" : "导入账号"}</h3>
-        <button className="btn small ghost" onClick={onClose} aria-label="关闭">
+        <div className="transfer-head-title">
+          <h3 id={titleId}>{dialogTitle(mode, exportFormat)}</h3>
+          {mode === "export" && (
+            <div className="transfer-tabs" role="tablist" aria-label="导出方式">
+              {EXPORT_FORMAT_TABS.map((tab) => (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={exportFormat === tab.value}
+                  className={`transfer-tab ${exportFormat === tab.value ? "active" : ""}`}
+                  onClick={() => switchExportFormat(tab.value)}
+                >
+                  <span>{tab.label}</span>
+                  {tab.badge && <span className="transfer-tab-badge">{tab.badge}</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <button className="credits-close" onClick={onClose} aria-label="关闭">
           ✕
         </button>
       </header>
 
       {mode === "export" ? (
-        <div className="transfer-body">
-          <p className="set-hint">
-            导出的文件可以拿到另一台电脑导入。
-            {cockpit
-              ? "当前选的是 cockpit 兼容格式：它只认明文，所以没有密码这一步。"
-              : "默认用口令加密（PBKDF2 21 万轮 + AES-256-GCM），换机器时输入同一口令即可。"}
-            Trae CN 的令牌按设备绑定，只会导出账号身份，导入后需重新授权。
-          </p>
-          {!cockpit && (
-            <label className="transfer-field">
-              <span>导出密码（只用于 CheckinBox 原生格式）</span>
-              <input
-                type="password"
-                value={passphrase}
-                onChange={(event) => setPassphrase(event.target.value)}
-                placeholder="至少 6 位，换电脑导入时要输入同一个"
-                disabled={plaintext}
-              />
-            </label>
-          )}
-          <label className="transfer-check">
-            <input
-              type="checkbox"
-              checked={cockpit}
-              onChange={(event) => {
-                const next = event.target.checked;
-                setCockpit(next);
-                if (next) {
-                  setPlaintext(false);
-                  setPlaintextConfirmed(false);
-                } else {
-                  setCockpitConfirmed(false);
-                }
-              }}
-            />
-            <span>
-              兼容 cockpit-tools 格式（支持 WorkBuddy / MiniMax Code / Qoder CN / ZCode；Trae CN 设备绑定、CodeArts / 豆包 / 妙手 Cockpit 无对应平台，均不会写入）
-            </span>
-          </label>
-          {cockpit && (
+        <>
+          <div className="transfer-body">
+
+          {exportFormat === "native" && (
             <>
-              <p className="transfer-warn">
-                cockpit 格式不支持加密（对方工具只认明文 JSON）：这个文件里是可直接登录的明文令牌，
-                只在两台自己的电脑之间传，用完就删。请在 Cockpit Tools 的「设置 → 数据管理 → 数据导入」中导入此文件（不要在单平台页面导入）。
+              <p className="set-hint">
+                默认用口令加密（PBKDF2 21 万轮 + AES-256-GCM），换电脑导入时输入同一口令即可。
+                Trae CN 令牌按设备绑定，仅保留身份，导入后需重新授权。
               </p>
-              <label className="transfer-check">
+              <label className="transfer-field">
+                <span>导出密码</span>
                 <input
-                  type="checkbox"
-                  checked={cockpitConfirmed}
-                  onChange={(event) => setCockpitConfirmed(event.target.checked)}
+                  type="password"
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                  placeholder="至少 6 位，换电脑导入时要输入同一个"
+                  disabled={plaintext}
                 />
-                <span className="warn">我知道这是明文文件，用完会立即删除</span>
               </label>
-            </>
-          )}
-          {!cockpit && (
-            <>
               <label className="transfer-check">
                 <input
                   type="checkbox"
@@ -232,6 +368,212 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
               )}
             </>
           )}
+
+          {exportFormat === "cockpit" && (
+            <>
+              <p className="set-hint">
+                支持 WorkBuddy / MiniMax Code / Qoder CN / ZCode；Trae CN 设备绑定，CodeArts / 豆包 / 妙手对方无对应平台，均不会写入。
+              </p>
+              <div className="transfer-disclaimer" role="alert">
+                <div className="transfer-disclaimer-title">第三方平台导出风险与免责声明</div>
+                <ul className="transfer-disclaimer-list">
+                  <li>
+                    <b>风控与封号自担</b>：导出给第三方工具后，若第三方存在反向代理、模型转发、多号轮换或高频调用等行为，可能触发平台限流、限制功能或<b>封号</b>。
+                  </li>
+                  <li>
+                    <b>免责边界</b>：CheckinBox 仅负责本机数据导出，不参与第三方工具的任何运行与请求，<b>不对任何风控、限流、封号或账号损失承担责任</b>。
+                  </li>
+                  <li>
+                    <b>导入与明文提醒</b>：该格式只认明文 JSON，请在 Cockpit Tools「设置 → 数据管理 → 数据导入」导入（不要在单平台页导入），文件用完请立即删除。
+                  </li>
+                </ul>
+              </div>
+              <label className="transfer-check transfer-check-strong">
+                <input
+                  type="checkbox"
+                  checked={cockpitConfirmed}
+                  onChange={(event) => setCockpitConfirmed(event.target.checked)}
+                />
+                <span className="warn">
+                  我已明确知晓第三方平台（含反代转发等）可能带来的封号风控与明文风险，CheckinBox 对此不承担任何责任，确认风险导出
+                </span>
+              </label>
+            </>
+          )}
+
+          {exportFormat === "magpie" && (
+            <>
+              <div className="transfer-section">
+                <span className="transfer-section-label">选择平台</span>
+                <div className="transfer-pill-tabs" role="tablist" aria-label="目标平台">
+                  {MAGPIE_PROVIDER_TABS.map((tab) => (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={magpieProvider === tab.value}
+                      className={`transfer-pill-tab ${magpieProvider === tab.value ? "active" : ""}`}
+                      onClick={() => {
+                        if (tab.value === magpieProvider) return;
+                        setMagpieProvider(tab.value);
+                        setMagpieConfirmed(false);
+                      }}
+                    >
+                      <span>{tab.label}</span>
+                      {tab.badge && <span className="transfer-pill-badge">{tab.badge}</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {magpieProvider === "workbuddy" && (
+                <div className="transfer-section">
+                  <span className="transfer-section-label">凭据方式</span>
+                  <div className="transfer-mode-cards" role="radiogroup" aria-label="WorkBuddy 凭据方式">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!magpieIncludeRefresh}
+                      className={`transfer-mode-card ${!magpieIncludeRefresh ? "active" : ""}`}
+                      onClick={() => setMagpieIncludeRefresh(false)}
+                    >
+                      <span className="transfer-mode-title">
+                        仅导当前 Token
+                        <span className="transfer-mode-tag">推荐</span>
+                      </span>
+                      <span className="transfer-mode-desc">
+                        约 28 天有效 · 不带续期令牌 · 不踢 CheckinBox
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={magpieIncludeRefresh}
+                      className={`transfer-mode-card ${magpieIncludeRefresh ? "active" : ""}`}
+                      onClick={() => setMagpieIncludeRefresh(true)}
+                    >
+                      <span className="transfer-mode-title">完整移交</span>
+                      <span className="transfer-mode-desc">
+                        含 refresh_token · Magpie 接管续期 · 原号会失效
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="transfer-section">
+                <div className="transfer-list-head">
+                  <span className="transfer-section-label">
+                    选择账号（已选 <b>{magpieSelectedIds.length}</b> / {exportableMagpieIds.length}）
+                  </span>
+                  <div className="transfer-list-ops">
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      disabled={magpieLoading || exportableMagpieIds.length === 0}
+                      onClick={() => setMagpieSelectedIds(exportableMagpieIds)}
+                    >
+                      全选可导出
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      disabled={magpieSelectedIds.length === 0}
+                      onClick={() => setMagpieSelectedIds([])}
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+
+                <div className="transfer-list">
+                  {magpieLoading ? (
+                    <p className="set-hint transfer-list-empty">正在读取账号列表…</p>
+                  ) : magpieCandidates.length === 0 ? (
+                    <p className="set-hint transfer-list-empty">当前平台还没有账号</p>
+                  ) : (
+                    magpieCandidates.map((item) => {
+                      const checked = magpieSelectedIds.includes(item.id);
+                      const noRefreshHint =
+                        magpieProvider === "workbuddy" &&
+                        magpieIncludeRefresh &&
+                        item.exportable &&
+                        !item.hasRefreshToken;
+                      return (
+                        <label
+                          key={item.id}
+                          className={`transfer-item transfer-account-pick ${!item.exportable ? "muted" : ""}`}
+                          title={item.reason ?? undefined}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!item.exportable}
+                            onChange={() => toggleMagpieAccount(item.id)}
+                          />
+                          <span className="transfer-item-label">
+                            {item.label}
+                            {!item.exportable && item.reason && (
+                              <span className="transfer-item-reason">{item.reason}</span>
+                            )}
+                          </span>
+                          <span
+                            className={`transfer-item-status ${!item.exportable || noRefreshHint ? "warn" : ""}`}
+                          >
+                            {!item.exportable
+                              ? "不可导出"
+                              : noRefreshHint
+                                ? "无续期令牌"
+                                : item.origin || "可导出"}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="transfer-disclaimer" role="alert">
+                <div className="transfer-disclaimer-title">
+                  第三方平台导出风险与免责声明（实验性功能）
+                </div>
+                <ul className="transfer-disclaimer-list">
+                  <li>
+                    <b>实验性说明</b>：本导出按 Magpie 官方社区插件 <code>auth.import</code> 协议适配并做了本地格式验证，<b>开发者未用真实账号实测外部代理调用</b>；如遇导入异常或需适配更多平台，欢迎通过 GitHub Issue / PR 反馈。
+                  </li>
+                  <li>
+                    <b>反代转发与封号风险</b>：Magpie 等第三方平台会将账号用于<b>反向代理、模型请求转发、跨协议调用及多账号轮换</b>，与官方客户端行为存在明显差异，可能违反各平台用户协议并引发限流、验证、限制功能或<b>永久封号</b>。
+                  </li>
+                  <li>
+                    <b>免责声明</b>：CheckinBox 本身不监听端口、不转发模型流量，仅做本地账号导出；<b>导入第三方平台后产生的一切风控、限流、封号或积分损失均由使用者自行承担，CheckinBox 概不负责</b>。
+                  </li>
+                  <li>
+                    <b>当前模式与导入路径</b>：
+                    {magpieProvider === "workbuddy" && !magpieIncludeRefresh
+                      ? "在 Magpie 的 WorkBuddy 卡片点「从文件导入账号…」选择此文件；仅含约 28 天有效的登录令牌（不带续期令牌、不踢 CheckinBox），到期重导即可。"
+                      : magpieProvider === "workbuddy"
+                        ? "在 Magpie 的 WorkBuddy 卡片点「从文件导入账号…」选择此文件；导入瞬间会轮换 refresh_token，CheckinBox 原账号会失效，建议随后移除或停用。"
+                        : magpieProvider === "loomy"
+                          ? "在 Magpie 的 Loomy 卡片点「从文件导入账号…」选择此文件；含 14 天明文会话令牌，到期重导即可。"
+                          : "在 Magpie 的 Trae CN 卡片点「从文件导入账号…」选择此文件；含设备私钥与续期令牌，Magpie 续期后原账号会失效，且 Magpie 侧 Trae CN 仍属实验性。"}
+                    文件为明文凭据，<b>请务必先用单个低价值小号自测</b>，用完立即删除。
+                  </li>
+                </ul>
+              </div>
+
+              <label className="transfer-check transfer-check-strong">
+                <input
+                  type="checkbox"
+                  checked={magpieConfirmed}
+                  onChange={(event) => setMagpieConfirmed(event.target.checked)}
+                />
+                <span className="warn">
+                  我已明确知晓第三方平台存在反代转发等行为，可能引发封号或风控且 CheckinBox 概不负责，文件用完即删，确认风险导出
+                </span>
+              </label>
+            </>
+          )}
+
           {error && <p className="transfer-error">{error}</p>}
           {exportResult && (
             <div className="transfer-result">
@@ -247,28 +589,23 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
               ))}
             </div>
           )}
+          </div>
           <footer className="transfer-foot">
-            <button
-              className="btn primary"
-              onClick={runExport}
-              disabled={
-                busy ||
-                (cockpit
-                  ? !cockpitConfirmed
-                  : plaintext
-                    ? !plaintextConfirmed
-                    : passphrase.trim().length < 6)
-              }
-            >
-              {busy ? "导出中…" : "导出到文件"}
-            </button>
             <button className="btn" onClick={onClose}>
               关闭
             </button>
+            <button
+              className={`btn ${isThirdPartyExport ? "warn-primary" : "primary"}`}
+              onClick={runExport}
+              disabled={exportDisabled}
+            >
+              {exportButtonLabel}
+            </button>
           </footer>
-        </div>
+        </>
       ) : (
-        <div className="transfer-body">
+        <>
+          <div className="transfer-body">
           <p className="set-hint">
             支持 CheckinBox 迁移包（口令加密 / 明文）以及 cockpit-tools 的数据备份包、账号迁移包与单平台导出 JSON —— 后者是明文，
             <strong>不需要密码</strong>
@@ -405,7 +742,11 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
               )}
             </div>
           )}
+          </div>
           <footer className="transfer-foot">
+            <button className="btn" onClick={onClose}>
+              关闭
+            </button>
             <button
               className="btn primary"
               onClick={runImport}
@@ -413,11 +754,8 @@ export default function TransferDialog({ mode, onClose, onImported }: Props) {
             >
               {busy ? "导入中…" : "开始导入"}
             </button>
-            <button className="btn" onClick={onClose}>
-              关闭
-            </button>
           </footer>
-        </div>
+        </>
       )}
     </dialog>
   );
