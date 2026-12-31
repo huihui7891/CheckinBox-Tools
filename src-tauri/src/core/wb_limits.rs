@@ -37,6 +37,8 @@ const MAX_SCAN_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const CACHE_TTL_SECS: u64 = 10;
 /// 同账号同恢复时刻合并容差（毫秒）：多进程/多来源对同一次官方限流的 1–2s 偏差。
 const RESET_MERGE_TOLERANCE_MS: i64 = 2_000;
+/// 服务端权威快照最大有效时长（毫秒）：超过 6 小时未刷新时自动退化为仅看本机观测。
+const SERVER_SNAPSHOT_MAX_AGE_MS: i64 = 6 * 60 * 60 * 1000;
 
 /// 单条仍在生效中的模型限流记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,11 +50,43 @@ pub struct ModelRateLimit {
     pub model_name: String,
     /// 官方给出的恢复时间戳（Unix 毫秒）
     pub reset_at_ms: i64,
-    /// 数据来源：`desktop_session` / `desktop_cap` / `desktop_log` / `cli_log`
+    /// 数据来源：`server_api` / `desktop_cap` / `desktop_session` / `desktop_log` / `cli_log`
     pub source: String,
-    /// 本机观测到该限流的时间戳（Unix 毫秒）
+    /// 观测到该限流的时间戳（Unix 毫秒）
     pub observed_at_ms: i64,
 }
+
+/// 服务端 `POST /v2/chat/rate-limit/progress` 返回的单条模型状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerModelProgress {
+    pub model_id: String,
+    pub model_name: String,
+    /// `"normal"` | `"exhausted"` | `"pending_auth"` | `"authorized"`
+    pub status: String,
+    pub percent: u8,
+    /// 服务端给出的重置时间戳（Unix 毫秒）；未限流/未进入窗口时为 `None`
+    pub reset_at_ms: Option<i64>,
+    /// 共享同一限流池的其他模型 ID
+    pub shared_models: Vec<String>,
+}
+
+/// 单个 WorkBuddy 账号（按真实 `uid`）的服务端限流快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerAccountLimitsSnapshot {
+    pub fetched_at_ms: i64,
+    pub models: Vec<ServerModelProgress>,
+}
+
+#[derive(Debug, Clone)]
+struct CandidateLimit {
+    limit: ModelRateLimit,
+    /// 归因可信度：3 = `desktop_cap` 官方落盘，2 = 精确模型字段/文案/429事件，1 = 会话上下文推断
+    rank: u8,
+}
+
+const RANK_DESKTOP_CAP: u8 = 3;
+const RANK_EXACT: u8 = 2;
+const RANK_INFERRED: u8 = 1;
 
 #[derive(Debug, Clone)]
 struct SessionInfo {
@@ -82,6 +116,33 @@ struct CachedLimits {
 fn cache_slot() -> &'static Mutex<Option<CachedLimits>> {
     static SLOT: OnceLock<Mutex<Option<CachedLimits>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn server_snapshots_slot() -> &'static Mutex<HashMap<String, ServerAccountLimitsSnapshot>> {
+    static SLOT: OnceLock<Mutex<HashMap<String, ServerAccountLimitsSnapshot>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 写入某 WorkBuddy 账号（按真实 `uid`）的服务端权威限流快照，并立即失效本地聚合缓存。
+pub fn update_server_snapshot(uid: &str, snapshot: ServerAccountLimitsSnapshot) {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = server_snapshots_slot().lock() {
+        guard.insert(uid.to_string(), snapshot);
+    }
+    if let Ok(mut guard) = cache_slot().lock() {
+        *guard = None;
+    }
+}
+
+/// 读取本机 `~/.workbuddy/storage` 里的模型展示名映射（供服务端接口无目录缓存时兜底）。
+pub fn local_model_display_names() -> HashMap<String, String> {
+    let Some(home) = dirs::home_dir() else {
+        return HashMap::new();
+    };
+    read_storage_model_display_names(&home.join(".workbuddy").join("storage"))
 }
 
 /// 读取当前仍未过期的 WorkBuddy / CodeBuddy 模型限流表（按账号 `uid` 分组）。
@@ -118,10 +179,15 @@ fn active_limits_inner(
         }
     }
 
-    let fresh = match dirs::home_dir() {
+    let local = match dirs::home_dir() {
         Some(home) => scan_home_limits(&home, fallback_owned.as_deref(), now_ms),
         None => HashMap::new(),
     };
+    let server_snaps = server_snapshots_slot()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let fresh = reconcile_with_server_snapshots(local, &server_snaps, now_ms);
 
     if let Ok(mut guard) = cache_slot().lock() {
         *guard = Some(CachedLimits {
@@ -132,6 +198,127 @@ fn active_limits_inner(
     }
 
     fresh
+}
+
+/// 将服务端 `/v2/chat/rate-limit/progress` 权威快照与本机扫描结果对账合并：
+/// - 服务端明确 `exhausted` / `pending_auth`：以服务端精确 `reset_at` 为准（除非本机在拉取之后又观测到更新事件）；
+/// - 服务端明确 `normal` / `authorized`：清除拉取时刻之前残留的本机陈旧/误归因条目，避免幽灵倒计时；
+/// - 服务端未覆盖的模型（如 CLI 其它模型或拉取后新触发的 429）：保留本机高可信观测。
+pub fn reconcile_with_server_snapshots(
+    mut local_by_uid: HashMap<String, Vec<ModelRateLimit>>,
+    server_by_uid: &HashMap<String, ServerAccountLimitsSnapshot>,
+    now_ms: i64,
+) -> HashMap<String, Vec<ModelRateLimit>> {
+    let mut out = HashMap::new();
+
+    // 先处理有服务端快照的账号
+    for (uid, snap) in server_by_uid {
+        if now_ms.saturating_sub(snap.fetched_at_ms) > SERVER_SNAPSHOT_MAX_AGE_MS {
+            continue;
+        }
+        let local_items = local_by_uid.remove(uid).unwrap_or_default();
+        let mut by_model: HashMap<String, ModelRateLimit> = local_items
+            .into_iter()
+            .filter(|item| item.reset_at_ms > now_ms && !is_unknown_or_non_builtin(&item.model_id))
+            .map(|item| (item.model_id.to_ascii_lowercase(), item))
+            .collect();
+
+        let fresh_cutoff = snap.fetched_at_ms.saturating_add(RESET_MERGE_TOLERANCE_MS);
+
+        for prog in &snap.models {
+            let key = prog.model_id.trim().to_ascii_lowercase();
+            if key.is_empty() || is_unknown_or_non_builtin(&key) {
+                continue;
+            }
+            let status = prog.status.trim().to_ascii_lowercase();
+            let is_blocked = matches!(status.as_str(), "exhausted" | "pending_auth")
+                || (status.is_empty() && prog.percent >= 100);
+            let active_reset = prog.reset_at_ms.filter(|&t| t > now_ms);
+
+            if is_blocked {
+                if let Some(reset_at_ms) = active_reset {
+                    // 清理该池下早于服务端快照的同池别名旧记录（防重复展示）
+                    for peer in &prog.shared_models {
+                        let pk = peer.trim().to_ascii_lowercase();
+                        if !pk.is_empty() && pk != key {
+                            if let Some(existing_peer) = by_model.get(&pk) {
+                                if existing_peer.observed_at_ms <= fresh_cutoff {
+                                    by_model.remove(&pk);
+                                }
+                            }
+                        }
+                    }
+                    let keep_fresher_local = by_model.get(&key).is_some_and(|local| {
+                        local.source == "desktop_cap" && local.observed_at_ms > fresh_cutoff
+                    });
+                    if !keep_fresher_local {
+                        let name = if prog.model_name.trim().is_empty() {
+                            prog.model_id.clone()
+                        } else {
+                            prog.model_name.clone()
+                        };
+                        by_model.insert(
+                            key,
+                            ModelRateLimit {
+                                model_id: prog.model_id.clone(),
+                                model_name: name,
+                                reset_at_ms,
+                                source: "server_api".to_string(),
+                                observed_at_ms: snap.fetched_at_ms,
+                            },
+                        );
+                    }
+                }
+            } else {
+                // 服务端明确正常或已授权消费积分：清除早于本次服务端拉取的陈旧本机条目
+                let mut clear_keys = vec![key];
+                for peer in &prog.shared_models {
+                    let pk = peer.trim().to_ascii_lowercase();
+                    if !pk.is_empty() {
+                        clear_keys.push(pk);
+                    }
+                }
+                for ck in clear_keys {
+                    if let Some(existing) = by_model.get(&ck) {
+                        if existing.observed_at_ms <= fresh_cutoff {
+                            by_model.remove(&ck);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut list: Vec<ModelRateLimit> = by_model
+            .into_values()
+            .filter(|item| item.reset_at_ms > now_ms)
+            .collect();
+        list.sort_by(|a, b| {
+            a.reset_at_ms
+                .cmp(&b.reset_at_ms)
+                .then_with(|| a.model_id.cmp(&b.model_id))
+        });
+        if !list.is_empty() {
+            out.insert(uid.clone(), list);
+        }
+    }
+
+    // 保留无服务端快照（如国际站或尚未拉取）的账号本机观测结果
+    for (uid, items) in local_by_uid {
+        let mut active: Vec<ModelRateLimit> = items
+            .into_iter()
+            .filter(|item| item.reset_at_ms > now_ms && !is_unknown_or_non_builtin(&item.model_id))
+            .collect();
+        active.sort_by(|a, b| {
+            a.reset_at_ms
+                .cmp(&b.reset_at_ms)
+                .then_with(|| a.model_id.cmp(&b.model_id))
+        });
+        if !active.is_empty() {
+            out.insert(uid, active);
+        }
+    }
+
+    out
 }
 
 fn filter_active_map(
@@ -164,7 +351,7 @@ pub fn scan_home_limits(
     let db_index = read_workbuddy_db_index(&wb_dir.join("workbuddy.db"), now_ms);
     let cap_display_names = read_storage_model_display_names(&wb_dir.join("storage"));
 
-    let mut raw: Vec<(String, ModelRateLimit)> = Vec::new();
+    let mut raw: Vec<(String, CandidateLimit)> = Vec::new();
 
     // 1. WorkBuddy 免费切换线落盘（storage/user-<uid>-*/**/model-rate-limit-cap.json）
     scan_storage_cap_files(&wb_dir.join("storage"), &cap_display_names, now_ms, &mut raw);
@@ -313,6 +500,19 @@ fn read_storage_model_display_names(storage_root: &Path) -> HashMap<String, Stri
 fn collect_display_names_from_config(val: &Value, out: &mut HashMap<String, String>) {
     match val {
         Value::Object(map) => {
+            // 优先采用官方 models[].name（如 "DeepSeek-V4.1-Flash"），再用 ModelRateLimitCap.lines[].displayName 补齐
+            if let Some(models) = map.get("models").and_then(Value::as_array) {
+                for m in models {
+                    let id = m.get("id").and_then(Value::as_str).map(str::trim);
+                    let name = m.get("name").and_then(Value::as_str).map(str::trim);
+                    if let (Some(id), Some(name)) = (id, name) {
+                        if !id.is_empty() && !name.is_empty() {
+                            out.entry(id.to_ascii_lowercase())
+                                .or_insert_with(|| name.to_string());
+                        }
+                    }
+                }
+            }
             if let Some(lines) = map
                 .get("ModelRateLimitCap")
                 .and_then(|v| v.get("lines"))
@@ -339,18 +539,6 @@ fn collect_display_names_from_config(val: &Value, out: &mut HashMap<String, Stri
                     }
                 }
             }
-            if let Some(models) = map.get("models").and_then(Value::as_array) {
-                for m in models {
-                    let id = m.get("id").and_then(Value::as_str).map(str::trim);
-                    let name = m.get("name").and_then(Value::as_str).map(str::trim);
-                    if let (Some(id), Some(name)) = (id, name) {
-                        if !id.is_empty() && !name.is_empty() {
-                            out.entry(id.to_ascii_lowercase())
-                                .or_insert_with(|| name.to_string());
-                        }
-                    }
-                }
-            }
             for child in map.values() {
                 if child.is_object() || child.is_array() {
                     collect_display_names_from_config(child, out);
@@ -372,7 +560,7 @@ fn scan_storage_cap_files(
     storage_root: &Path,
     display_names: &HashMap<String, String>,
     now_ms: i64,
-    out: &mut Vec<(String, ModelRateLimit)>,
+    out: &mut Vec<(String, CandidateLimit)>,
 ) {
     let Ok(entries) = fs::read_dir(storage_root) else {
         return;
@@ -421,7 +609,7 @@ fn parse_cap_json(
     display_names: &HashMap<String, String>,
     observed_at_ms: i64,
     now_ms: i64,
-    out: &mut Vec<(String, ModelRateLimit)>,
+    out: &mut Vec<(String, CandidateLimit)>,
 ) {
     let Some(root) = json.as_object() else {
         return;
@@ -434,15 +622,18 @@ fn parse_cap_json(
         if let Some(reset_at_ms) = extract_reset_at_field(obj) {
             if reset_at_ms > now_ms {
                 let model_id = outer_key.trim();
-                if !model_id.is_empty() {
+                if !model_id.is_empty() && !is_unknown_or_non_builtin(model_id) {
                     out.push((
                         default_uid.to_string(),
-                        ModelRateLimit {
-                            model_id: model_id.to_string(),
-                            model_name: resolve_model_name(model_id, None, display_names),
-                            reset_at_ms,
-                            source: "desktop_cap".to_string(),
-                            observed_at_ms,
+                        CandidateLimit {
+                            limit: ModelRateLimit {
+                                model_id: model_id.to_string(),
+                                model_name: resolve_model_name(model_id, None, display_names),
+                                reset_at_ms,
+                                source: "desktop_cap".to_string(),
+                                observed_at_ms,
+                            },
+                            rank: RANK_DESKTOP_CAP,
                         },
                     ));
                 }
@@ -467,17 +658,20 @@ fn parse_cap_json(
                 continue;
             }
             let model_id = model_id.trim();
-            if model_id.is_empty() {
+            if model_id.is_empty() || is_unknown_or_non_builtin(model_id) {
                 continue;
             }
             out.push((
                 bucket_uid.to_string(),
-                ModelRateLimit {
-                    model_id: model_id.to_string(),
-                    model_name: resolve_model_name(model_id, None, display_names),
-                    reset_at_ms,
-                    source: "desktop_cap".to_string(),
-                    observed_at_ms,
+                CandidateLimit {
+                    limit: ModelRateLimit {
+                        model_id: model_id.to_string(),
+                        model_name: resolve_model_name(model_id, None, display_names),
+                        reset_at_ms,
+                        source: "desktop_cap".to_string(),
+                        observed_at_ms,
+                    },
+                    rank: RANK_DESKTOP_CAP,
                 },
             ));
         }
@@ -502,7 +696,7 @@ fn scan_projects_jsonl(
     display_names: &HashMap<String, String>,
     fallback_uid: Option<&str>,
     now_ms: i64,
-    out: &mut Vec<(String, ModelRateLimit)>,
+    out: &mut Vec<(String, CandidateLimit)>,
 ) {
     let Ok(project_dirs) = fs::read_dir(projects_root) else {
         return;
@@ -562,10 +756,10 @@ fn parse_session_jsonl(
     display_names: &HashMap<String, String>,
     fallback_uid: Option<&str>,
     now_ms: i64,
-    out: &mut Vec<(String, ModelRateLimit)>,
+    out: &mut Vec<(String, CandidateLimit)>,
 ) {
     let mut req_models: HashMap<String, (String, Option<String>)> = HashMap::new();
-    let mut last_model: Option<(String, Option<String>)> = None;
+    let mut last_model: Option<(i64, String, Option<String>)> = None;
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -581,6 +775,11 @@ fn parse_session_jsonl(
         let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+
+        let row_ts_ms = row
+            .get("timestamp")
+            .and_then(Value::as_i64)
+            .and_then(normalize_epoch_ms);
 
         let provider_data = row.get("providerData");
         let conv_req_id = provider_data
@@ -608,7 +807,7 @@ fn parse_session_jsonl(
             if let Some(req_id) = conv_req_id {
                 req_models.insert(req_id.to_string(), pair.clone());
             }
-            last_model = Some(pair);
+            last_model = Some((row_ts_ms.unwrap_or(0), pair.0, pair.1));
         }
 
         if !has_limit_hint {
@@ -616,6 +815,14 @@ fn parse_session_jsonl(
         }
 
         let err_obj = provider_data.and_then(|p| p.get("error")).and_then(Value::as_object);
+        // 严格限定为真实报错行或 assistant 未完成中断行，防止把用户消息/工具输出里的引用文本误当成本机限流
+        let is_incomplete_assistant = row.get("type").and_then(Value::as_str) == Some("message")
+            && row.get("role").and_then(Value::as_str) == Some("assistant")
+            && row.get("status").and_then(Value::as_str) == Some("incomplete");
+        if err_obj.is_none() && !is_incomplete_assistant {
+            continue;
+        }
+
         let msg_text = err_obj
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str)
@@ -629,11 +836,23 @@ fn parse_session_jsonl(
 
         let reset_at_ms = err_obj
             .and_then(|e| {
-                extract_reset_at_field(e).or_else(|| {
-                    e.get("quota")
-                        .and_then(Value::as_object)
-                        .and_then(extract_reset_at_field)
-                })
+                extract_reset_at_field(e)
+                    .or_else(|| {
+                        e.get("quota")
+                            .and_then(Value::as_object)
+                            .and_then(extract_reset_at_field)
+                    })
+                    .or_else(|| {
+                        e.get("data")
+                            .and_then(Value::as_object)
+                            .and_then(|d| {
+                                extract_reset_at_field(d).or_else(|| {
+                                    d.get("quota")
+                                        .and_then(Value::as_object)
+                                        .and_then(extract_reset_at_field)
+                                })
+                            })
+                    })
             })
             .or_else(|| msg_text.and_then(parse_reset_timestamp_from_text));
 
@@ -644,11 +863,7 @@ fn parse_session_jsonl(
             continue;
         }
 
-        let observed_at_ms = row
-            .get("timestamp")
-            .and_then(Value::as_i64)
-            .and_then(normalize_epoch_ms)
-            .unwrap_or(now_ms);
+        let observed_at_ms = row_ts_ms.unwrap_or(now_ms);
 
         let session_id = row
             .get("sessionId")
@@ -667,33 +882,71 @@ fn parse_session_jsonl(
             continue;
         };
 
-        // 模型归因优先级：当前行 → 同 conversationRequestId → 会话切换表 → 会话前序模型 → DB sessions.model
-        let (model_id, explicit_name) = if let Some(id) = direct_model_id {
-            (id.to_string(), direct_model_name.map(str::to_string))
+        let text_model = msg_text.and_then(|t| resolve_model_from_text(t, display_names));
+        let latest_sw = latest_switch_before(db, session_id, observed_at_ms);
+        let switched_after = has_switch_after(db, session_id, observed_at_ms);
+
+        // 模型归因优先级（精确 > 上下文推断；绝不把无法确认的条目裸露成“未知模型”）：
+        // 1) 当前行 direct_model_id / 报错文案自带模型名 / 同 conversationRequestId（高可信 RANK_EXACT）
+        // 2) 会话切换表与前序 last_model 取距 observed_at_ms 更近者（RANK_INFERRED）
+        // 3) DB sessions.model（仅在 observed_at_ms 之后未切过模型时可用，防止切模型后张冠李戴）
+        let resolved: Option<(String, Option<String>, u8)> = if let Some(id) = direct_model_id {
+            Some((id.to_string(), direct_model_name.map(str::to_string), RANK_EXACT))
+        } else if let Some((id, name)) = text_model {
+            Some((id, name, RANK_EXACT))
         } else if let Some(pair) = conv_req_id.and_then(|id| req_models.get(id)) {
-            pair.clone()
-        } else if let Some(ev) = latest_switch_before(db, session_id, observed_at_ms) {
-            (
-                ev.to_model_id.clone(),
-                (!ev.to_model_name.is_empty()).then(|| ev.to_model_name.clone()),
-            )
-        } else if let Some(pair) = last_model.clone() {
-            pair
-        } else if let Some(model) = session_info.and_then(|s| s.model.clone()) {
-            (model, None)
+            Some((pair.0.clone(), pair.1.clone(), RANK_EXACT))
         } else {
-            (UNKNOWN_MODEL_ID.to_string(), None)
+            let sw_pick = latest_sw.map(|ev| {
+                (
+                    ev.created_at_ms,
+                    ev.to_model_id.clone(),
+                    (!ev.to_model_name.is_empty()).then(|| ev.to_model_name.clone()),
+                )
+            });
+            let lm_pick = last_model.clone().filter(|(ts, _, _)| *ts <= observed_at_ms);
+            match (sw_pick, lm_pick) {
+                (Some((sw_ts, sw_id, sw_name)), Some((lm_ts, lm_id, lm_name))) => {
+                    if sw_ts >= lm_ts {
+                        Some((sw_id, sw_name, RANK_INFERRED))
+                    } else {
+                        Some((lm_id, lm_name, RANK_INFERRED))
+                    }
+                }
+                (Some((_, id, name)), None) | (None, Some((_, id, name))) => {
+                    Some((id, name, RANK_INFERRED))
+                }
+                (None, None) => {
+                    if !switched_after {
+                        session_info
+                            .and_then(|s| s.model.clone())
+                            .map(|m| (m, None, RANK_INFERRED))
+                    } else {
+                        None
+                    }
+                }
+            }
         };
+
+        let Some((model_id, explicit_name, rank)) = resolved else {
+            continue;
+        };
+        if is_unknown_or_non_builtin(&model_id) {
+            continue;
+        }
 
         let model_name = resolve_model_name(&model_id, explicit_name.as_deref(), display_names);
         out.push((
             uid.to_string(),
-            ModelRateLimit {
-                model_id,
-                model_name,
-                reset_at_ms,
-                source: "desktop_session".to_string(),
-                observed_at_ms,
+            CandidateLimit {
+                limit: ModelRateLimit {
+                    model_id,
+                    model_name,
+                    reset_at_ms,
+                    source: "desktop_session".to_string(),
+                    observed_at_ms,
+                },
+                rank,
             },
         ));
     }
@@ -711,6 +964,12 @@ fn latest_switch_before<'a>(
         .find(|ev| ev.created_at_ms <= observed_at_ms)
 }
 
+fn has_switch_after(db: &DesktopDbIndex, session_id: &str, observed_at_ms: i64) -> bool {
+    db.switches
+        .get(session_id)
+        .is_some_and(|events| events.iter().any(|ev| ev.created_at_ms > observed_at_ms))
+}
+
 // ---------------------------------------------------------------------------
 // 4. 读取 WorkBuddy / CodeBuddy 每日日志（logs/<YYYY-MM-DD>/*.log）
 // ---------------------------------------------------------------------------
@@ -722,7 +981,7 @@ fn scan_daily_logs(
     display_names: &HashMap<String, String>,
     fallback_uid: Option<&str>,
     now_ms: i64,
-    out: &mut Vec<(String, ModelRateLimit)>,
+    out: &mut Vec<(String, CandidateLimit)>,
 ) {
     let Ok(day_dirs) = fs::read_dir(logs_root) else {
         return;
@@ -828,7 +1087,7 @@ fn parse_log_content(
     display_names: &HashMap<String, String>,
     fallback_uid: Option<&str>,
     now_ms: i64,
-    out: &mut Vec<(String, ModelRateLimit)>,
+    out: &mut Vec<(String, CandidateLimit)>,
 ) {
     let mut session_models: HashMap<String, String> = HashMap::new();
     let mut pid_session_429_models: HashMap<(String, String), String> = HashMap::new();
@@ -849,30 +1108,39 @@ fn parse_log_content(
 
         // [ModelProvider] {"model":"kimi-k3.1-pro",...,"http_status_code":429,...,"conversation_id":"<sid>"}
         if line.contains("agent.model_call.completed")
-            && line.contains("\"http_status_code\":429")
+            && (line.contains("429") || line.contains("6004") || line.contains("6023"))
         {
             if let Some(json_start) = line.find('{') {
                 if let Ok(v) = serde_json::from_str::<Value>(&line[json_start..]) {
-                    if let Some(model) = v
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        let pid = extract_pid(line).unwrap_or("").to_string();
-                        if let Some(conv_id) = v
-                            .get("conversation_id")
+                    let is_429 = v.get("http_status_code").and_then(Value::as_i64) == Some(429)
+                        || matches!(
+                            v.get("biz_code")
+                                .or_else(|| v.get("code"))
+                                .and_then(Value::as_i64),
+                            Some(6004 | 6023 | 6000)
+                        );
+                    if is_429 {
+                        if let Some(model) = v
+                            .get("model")
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
-                            session_models.insert(conv_id.to_string(), model.to_string());
-                            pid_session_429_models
-                                .insert((pid.clone(), conv_id.to_string()), model.to_string());
-                        }
-                        if !pid.is_empty() {
-                            let ts = parse_log_line_ts_ms(line).unwrap_or(now_ms);
-                            last_pid_429_model.insert(pid, (ts, model.to_string()));
+                            let pid = extract_pid(line).unwrap_or("").to_string();
+                            if let Some(conv_id) = v
+                                .get("conversation_id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                session_models.insert(conv_id.to_string(), model.to_string());
+                                pid_session_429_models
+                                    .insert((pid.clone(), conv_id.to_string()), model.to_string());
+                            }
+                            if !pid.is_empty() {
+                                let ts = parse_log_line_ts_ms(line).unwrap_or(now_ms);
+                                last_pid_429_model.insert(pid, (ts, model.to_string()));
+                            }
                         }
                     }
                 }
@@ -907,29 +1175,63 @@ fn parse_log_content(
             continue;
         };
 
-        let model_id = session_id
-            .and_then(|sid| {
-                pid.and_then(|p| pid_session_429_models.get(&(p.to_string(), sid.to_string())))
-                    .or_else(|| session_models.get(sid))
-            })
-            .cloned()
-            .or_else(|| {
-                pid.and_then(|p| last_pid_429_model.get(p))
-                    .filter(|(ts, _)| (observed_at_ms - *ts).abs() <= 5_000)
-                    .map(|(_, m)| m.clone())
-            })
-            .or_else(|| session_info.and_then(|s| s.model.clone()))
-            .unwrap_or_else(|| UNKNOWN_MODEL_ID.to_string());
+        let switched_after = session_id
+            .is_some_and(|sid| has_switch_after(db, sid, observed_at_ms));
 
-        let model_name = resolve_model_name(&model_id, None, display_names);
+        let resolved: Option<(String, Option<String>, u8)> =
+            if let Some((id, name)) = resolve_model_from_text(line, display_names) {
+                Some((id, name, RANK_EXACT))
+            } else if let Some(model) = session_id
+                .and_then(|sid| {
+                    pid.and_then(|p| pid_session_429_models.get(&(p.to_string(), sid.to_string())))
+                })
+                .cloned()
+            {
+                Some((model, None, RANK_EXACT))
+            } else if let Some(model) = pid
+                .and_then(|p| last_pid_429_model.get(p))
+                .filter(|(ts, _)| (observed_at_ms - *ts).abs() <= 5_000)
+                .map(|(_, m)| m.clone())
+            {
+                Some((model, None, RANK_EXACT))
+            } else if let Some(model) = session_id
+                .and_then(|sid| session_models.get(sid))
+                .cloned()
+            {
+                Some((model, None, RANK_INFERRED))
+            } else if let Some(ev) = session_id.and_then(|sid| latest_switch_before(db, sid, observed_at_ms)) {
+                Some((
+                    ev.to_model_id.clone(),
+                    (!ev.to_model_name.is_empty()).then(|| ev.to_model_name.clone()),
+                    RANK_INFERRED,
+                ))
+            } else if !switched_after {
+                session_info
+                    .and_then(|s| s.model.clone())
+                    .map(|m| (m, None, RANK_INFERRED))
+            } else {
+                None
+            };
+
+        let Some((model_id, explicit_name, rank)) = resolved else {
+            continue;
+        };
+        if is_unknown_or_non_builtin(&model_id) {
+            continue;
+        }
+
+        let model_name = resolve_model_name(&model_id, explicit_name.as_deref(), display_names);
         out.push((
             uid.to_string(),
-            ModelRateLimit {
-                model_id,
-                model_name,
-                reset_at_ms,
-                source: source_tag.to_string(),
-                observed_at_ms,
+            CandidateLimit {
+                limit: ModelRateLimit {
+                    model_id,
+                    model_name,
+                    reset_at_ms,
+                    source: source_tag.to_string(),
+                    observed_at_ms,
+                },
+                rank,
             },
         ));
     }
@@ -942,62 +1244,65 @@ fn parse_log_content(
 const UNKNOWN_MODEL_ID: &str = "unknown";
 
 fn merge_and_group(
-    raw: Vec<(String, ModelRateLimit)>,
+    raw: Vec<(String, CandidateLimit)>,
     now_ms: i64,
 ) -> HashMap<String, Vec<ModelRateLimit>> {
-    // (uid, model_key) -> best ModelRateLimit
-    let mut by_uid: HashMap<String, HashMap<String, ModelRateLimit>> = HashMap::new();
+    // (uid, model_key) -> best CandidateLimit
+    let mut by_uid: HashMap<String, HashMap<String, CandidateLimit>> = HashMap::new();
 
-    for (uid, item) in raw {
-        if uid.is_empty() || item.reset_at_ms <= now_ms {
+    for (uid, cand) in raw {
+        if uid.is_empty()
+            || cand.limit.reset_at_ms <= now_ms
+            || is_unknown_or_non_builtin(&cand.limit.model_id)
+        {
             continue;
         }
-        let key = item.model_id.to_ascii_lowercase();
+        let key = cand.limit.model_id.to_ascii_lowercase();
         let entry = by_uid.entry(uid).or_default();
         match entry.get_mut(&key) {
             Some(existing) => {
-                // 同一账号同一模型：保留更晚的官方恢复时刻；若时刻相近，优先保留更友好的展示名
-                if item.reset_at_ms > existing.reset_at_ms
-                    || (item.reset_at_ms == existing.reset_at_ms
-                        && item.observed_at_ms > existing.observed_at_ms)
+                // 优先采用更高可信度来源（desktop_cap > 精确字段/事件 > 会话推断）；
+                // 同可信度下以最新 observed_at_ms 为准，不再无脑取更晚的 reset_at_ms（避免旧串台记录永久覆盖新时刻）。
+                let should_replace = if cand.rank != existing.rank {
+                    cand.rank > existing.rank
+                } else if (cand.limit.observed_at_ms - existing.limit.observed_at_ms).abs()
+                    > RESET_MERGE_TOLERANCE_MS
                 {
-                    let keep_name = if item.model_name == item.model_id
-                        && existing.model_name != existing.model_id
+                    cand.limit.observed_at_ms > existing.limit.observed_at_ms
+                } else {
+                    cand.limit.reset_at_ms > existing.limit.reset_at_ms
+                };
+
+                if should_replace {
+                    let keep_name = if cand.limit.model_name == cand.limit.model_id
+                        && existing.limit.model_name != existing.limit.model_id
                     {
-                        existing.model_name.clone()
+                        existing.limit.model_name.clone()
                     } else {
-                        item.model_name.clone()
+                        cand.limit.model_name.clone()
                     };
-                    *existing = ModelRateLimit {
-                        model_name: keep_name,
-                        ..item
+                    *existing = CandidateLimit {
+                        limit: ModelRateLimit {
+                            model_name: keep_name,
+                            ..cand.limit
+                        },
+                        rank: cand.rank,
                     };
-                } else if existing.model_name == existing.model_id
-                    && item.model_name != item.model_id
+                } else if existing.limit.model_name == existing.limit.model_id
+                    && cand.limit.model_name != cand.limit.model_id
                 {
-                    existing.model_name = item.model_name;
+                    existing.limit.model_name = cand.limit.model_name;
                 }
             }
             None => {
-                entry.insert(key, item);
+                entry.insert(key, cand);
             }
         }
     }
 
     let mut result: HashMap<String, Vec<ModelRateLimit>> = HashMap::new();
-    for (uid, mut models) in by_uid {
-        // 如果同账号下已经有已知模型命中同一恢复时刻（±2s），丢弃重复的 unknown 占位条目
-        if let Some(unknown) = models.get(UNKNOWN_MODEL_ID) {
-            let unknown_reset = unknown.reset_at_ms;
-            let duplicated = models.iter().any(|(k, v)| {
-                k != UNKNOWN_MODEL_ID
-                    && (v.reset_at_ms - unknown_reset).abs() <= RESET_MERGE_TOLERANCE_MS
-            });
-            if duplicated {
-                models.remove(UNKNOWN_MODEL_ID);
-            }
-        }
-        let mut list: Vec<ModelRateLimit> = models.into_values().collect();
+    for (uid, models) in by_uid {
+        let mut list: Vec<ModelRateLimit> = models.into_values().map(|c| c.limit).collect();
         list.sort_by(|a, b| {
             a.reset_at_ms
                 .cmp(&b.reset_at_ms)
@@ -1014,22 +1319,100 @@ fn merge_and_group(
 // 解析工具函数（纯函数，便于单测覆盖）
 // ---------------------------------------------------------------------------
 
+fn is_unknown_or_non_builtin(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower == UNKNOWN_MODEL_ID
+        || matches!(
+            lower.as_str(),
+            "auto" | "auto-chat" | "fast-model" | "balanced-model" | "deep-model"
+        )
+        || lower.starts_with("custom-local:")
+        || lower.starts_with("buddy-model:")
+}
+
 fn contains_rate_limit_hint(text: &str) -> bool {
     text.contains("超出频率限制")
         || text.contains("frequency limit")
+        || text.contains("hit the rate limit")
         || text.contains("will reset at")
         || text.contains("resets at")
         || text.contains("rateLimitReset")
 }
 
-/// 从中英文限流文案中提取 `YYYY-MM-DD HH:mm:ss UTC+8`（或 ISO-8601）恢复时间戳（Unix 毫秒）。
+/// 从中英文限流文案中提取模型展示名或标识（如 WorkBuddy 5.14 `DeepSeek-V4.1-Flash 模型的用量已超出频率限制`）。
+pub fn extract_model_hint_from_text(text: &str) -> Option<&str> {
+    // 1. 中文：`[您使用 ]<model> 模型的[免费额度|用量]已超出频率限制`
+    for marker in ["模型的免费额度已超出频率限制", "模型的用量已超出频率限制"] {
+        if let Some(end) = text.find(marker) {
+            let before = text[..end].trim_end();
+            let candidate = before
+                .rsplit_once("您使用")
+                .map(|(_, r)| r)
+                .unwrap_or(before)
+                .trim();
+            // 仅取最后一段合法模型名 token，避免把前置日志前缀拼进去
+            let token = candidate
+                .rsplit(|c: char| matches!(c, '：' | ':' | '"' | '\'' | '[' | ']' | '(' | ')' | ',' | '，' | '。' | '\n'))
+                .next()
+                .map(str::trim)
+                .unwrap_or("");
+            if is_plausible_model_token(token) {
+                return Some(token);
+            }
+        }
+    }
+    // 2. 英文：`usage of <model> hit the rate limit`
+    for prefix in ["free usage of ", "usage of "] {
+        if let Some(start) = text.find(prefix) {
+            let rest = &text[start + prefix.len()..];
+            if let Some(end) = rest.find(" hit the rate limit") {
+                let token = rest[..end].trim();
+                if is_plausible_model_token(token) {
+                    return Some(token);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_plausible_model_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token.bytes().any(|b| b.is_ascii_alphanumeric())
+        && !token.contains('{')
+        && !token.contains('}')
+}
+
+fn resolve_model_from_text(
+    text: &str,
+    display_names: &HashMap<String, String>,
+) -> Option<(String, Option<String>)> {
+    let hint = extract_model_hint_from_text(text)?;
+    let hint_lower = hint.to_ascii_lowercase();
+    if display_names.contains_key(&hint_lower) {
+        return Some((hint_lower, Some(hint.to_string())));
+    }
+    for (id, name) in display_names {
+        if name.eq_ignore_ascii_case(hint) {
+            return Some((id.clone(), Some(hint.to_string())));
+        }
+    }
+    // 常见命名：`DeepSeek-V4.1-Flash` -> `deepseek-v4.1-flash`
+    let normalized_id = hint_lower.replace(' ', "-");
+    Some((normalized_id, Some(hint.to_string())))
+}
+
+/// 从中英文限流文案中提取 `YYYY-MM-DD HH:mm:ss UTC+8`（或无时区后缀的上海墙钟 / ISO-8601）恢复时间戳（Unix 毫秒）。
 ///
 /// 典型输入：
 /// - `429 您的使用量已超出频率限制，将在 2026-12-23 20:56:52 UTC+8 重置，您也可以切换其他模型继续使用。`
+/// - `DeepSeek-V4.1-Flash 模型的用量已超出频率限制，可在 2026-12-30 18:29:21 重置后继续使用。`
 /// - `usage exceeds frequency limit, will reset at 2026-12-23 20:56:52 UTC+8`
 /// - `usage exceeds frequency limit, resets at 2026-12-23 20:56:52 UTC+8`
 pub fn parse_reset_timestamp_from_text(text: &str) -> Option<i64> {
-    let prefixes = ["将在", "will reset at", "resets at", "resets at:"];
+    let prefixes = ["将在", "可在", "will reset at", "resets at", "resets at:"];
     for prefix in prefixes {
         let mut search_from = 0;
         while let Some(pos) = text[search_from..].find(prefix) {
@@ -1063,19 +1446,26 @@ fn parse_datetime_prefix(s: &str) -> Option<i64> {
         candidate.to_string()
     };
     let naive = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S").ok()?;
-    let tail = s[19..].trim_start();
+    let mut tail = s[19..].trim_start();
+    // 兼容 ISO-8601 小数秒（如 `2026-12-30T10:29:21.000Z` 或 `.123+08:00`），避免被误判为无时区后缀
+    if let Some(after_dot) = tail.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if frac_len > 0 {
+            tail = after_dot[frac_len..].trim_start();
+        }
+    }
 
     let offset_secs = if let Some(rest) = tail
         .strip_prefix("UTC")
         .or_else(|| tail.strip_prefix("GMT"))
     {
         parse_utc_offset_secs(rest).unwrap_or(8 * 3600)
-    } else if tail.starts_with('Z') {
+    } else if tail.starts_with('Z') || tail.starts_with('z') {
         0
     } else if tail.starts_with('+') || tail.starts_with('-') {
         parse_utc_offset_secs(tail).unwrap_or(8 * 3600)
     } else {
-        // 默认按国内站 UTC+8 解析
+        // 默认按国内站 UTC+8 解析（与 WorkBuddy 客户端 `parseResetAt` 一致）
         8 * 3600
     };
 
@@ -1274,10 +1664,11 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn 解析中英文限流重置时刻() {
+    fn 解析中英文限流重置时刻与模型名及小数秒iso() {
         let zh = "429 您的使用量已超出频率限制，将在 2026-12-23 20:56:52 UTC+8 重置，您也可以切换其他模型继续使用。 (01a2a1f98499723bb7f047ed04e8c810/01a2a1f2-481c-7473-9ecd-a55ff703f7c8)";
+        let zh_v514 = "您使用 DeepSeek-V4.1-Flash 模型的用量已超出频率限制，可在 2026-12-30 18:29:21 重置后继续使用。";
         let en = "429 usage exceeds frequency limit, will reset at 2026-12-23 20:56:52 UTC+8";
-        let en2 = "usage exceeds frequency limit, resets at 2026-12-23 20:56:52 UTC+8";
+        let en2 = "Your usage of DeepSeek-V4.1-Flash hit the rate limit and resets at 2026-12-30T10:29:21.000Z";
 
         let expected = FixedOffset::east_opt(8 * 3600)
             .unwrap()
@@ -1285,10 +1676,27 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
+        let expected_v514 = FixedOffset::east_opt(8 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 12, 30, 18, 29, 21)
+            .single()
+            .unwrap()
+            .timestamp_millis();
 
         assert_eq!(parse_reset_timestamp_from_text(zh), Some(expected));
         assert_eq!(parse_reset_timestamp_from_text(en), Some(expected));
-        assert_eq!(parse_reset_timestamp_from_text(en2), Some(expected));
+        assert_eq!(parse_reset_timestamp_from_text(zh_v514), Some(expected_v514));
+        // 带小数秒的 UTC ISO 时间必须按 UTC 解析，不能误判成 UTC+8 偏 8 小时
+        assert_eq!(parse_reset_timestamp_from_text(en2), Some(expected_v514));
+
+        assert_eq!(
+            extract_model_hint_from_text(zh_v514),
+            Some("DeepSeek-V4.1-Flash")
+        );
+        assert_eq!(
+            extract_model_hint_from_text(en2),
+            Some("DeepSeek-V4.1-Flash")
+        );
     }
 
     #[test]
@@ -1398,28 +1806,51 @@ mod tests {
     }
 
     #[test]
-    fn 未知模型与已知模型同恢复时刻时合并去重() {
+    fn 未知模型绝不暴露且合并按可信度与最新观测而非最大重置时刻() {
         let now_ms = 1_700_000_000_000i64;
-        let reset = now_ms + 3_600_000;
+        let reset_real = now_ms + 18 * 3_600_000;
+        let reset_polluted_later = now_ms + 19 * 3_600_000;
+        let reset_short_unknown = now_ms + 19 * 60_000;
         let raw = vec![
             (
                 "u1".to_string(),
-                ModelRateLimit {
-                    model_id: UNKNOWN_MODEL_ID.to_string(),
-                    model_name: "未知模型".to_string(),
-                    reset_at_ms: reset,
-                    source: "desktop_log".to_string(),
-                    observed_at_ms: now_ms,
+                CandidateLimit {
+                    limit: ModelRateLimit {
+                        model_id: UNKNOWN_MODEL_ID.to_string(),
+                        model_name: "未知模型".to_string(),
+                        reset_at_ms: reset_short_unknown,
+                        source: "desktop_log".to_string(),
+                        observed_at_ms: now_ms,
+                    },
+                    rank: RANK_INFERRED,
                 },
             ),
+            // 低可信度串台条目拥有更晚的 reset_at（多 1 小时）
             (
                 "u1".to_string(),
-                ModelRateLimit {
-                    model_id: "deepseek-v4.1-flash".to_string(),
-                    model_name: "DeepSeek-V4.1-Flash".to_string(),
-                    reset_at_ms: reset + 1000,
-                    source: "cli_log".to_string(),
-                    observed_at_ms: now_ms,
+                CandidateLimit {
+                    limit: ModelRateLimit {
+                        model_id: "deepseek-v4.1-flash".to_string(),
+                        model_name: "DeepSeek-V4.1-Flash".to_string(),
+                        reset_at_ms: reset_polluted_later,
+                        source: "desktop_session".to_string(),
+                        observed_at_ms: now_ms - 10_000,
+                    },
+                    rank: RANK_INFERRED,
+                },
+            ),
+            // 高可信度 desktop_cap 精确记录正确时刻（较早 1 小时）
+            (
+                "u1".to_string(),
+                CandidateLimit {
+                    limit: ModelRateLimit {
+                        model_id: "deepseek-v4.1-flash".to_string(),
+                        model_name: "DeepSeek-V4.1-Flash".to_string(),
+                        reset_at_ms: reset_real,
+                        source: "desktop_cap".to_string(),
+                        observed_at_ms: now_ms,
+                    },
+                    rank: RANK_DESKTOP_CAP,
                 },
             ),
         ];
@@ -1427,5 +1858,139 @@ mod tests {
         let list = merged.get("u1").unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].model_id, "deepseek-v4.1-flash");
+        assert_eq!(list[0].reset_at_ms, reset_real);
+    }
+
+    #[test]
+    fn jsonl忽略非报错普通消息且切模型后不用可变sessions_model张冠李戴() {
+        let now_ms = FixedOffset::east_opt(8 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 12, 30, 14, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let uid = "u-switch";
+        let sid = "sess-switch-1";
+
+        let mut db = DesktopDbIndex::default();
+        // sessions.model 是事后切到的新模型 deepseek-v4.1-flash
+        db.sessions.insert(
+            sid.to_string(),
+            SessionInfo {
+                uid: uid.to_string(),
+                model: Some("deepseek-v4.1-flash".to_string()),
+            },
+        );
+        // 在 13:55（429 之后）切到了 deepseek-v4.1-flash
+        db.switches.insert(
+            sid.to_string(),
+            vec![ModelSwitchEvent {
+                created_at_ms: now_ms - 5 * 60 * 1000,
+                to_model_id: "deepseek-v4.1-flash".to_string(),
+                to_model_name: "DeepSeek-V4.1-Flash".to_string(),
+            }],
+        );
+
+        let err_ts = now_ms - 10 * 60 * 1000;
+        let jsonl = [
+            // 普通用户消息里引用了限流文案，绝不能误判
+            format!(
+                r#"{{"timestamp":{},"type":"message","role":"user","content":[{{"type":"input_text","text":"用户反馈：DeepSeek-V4.1-Flash 模型的用量已超出频率限制，可在 2026-12-30 18:29:21 重置后继续使用。"}}],"sessionId":"{sid}"}}"#,
+                now_ms - 60_000
+            ),
+            // 13:50 触发 429 但本行及前文无模型，且 13:55 发生了切模型 -> 不能误挂到 sessions.model
+            format!(
+                r#"{{"timestamp":{err_ts},"type":"message","role":"assistant","status":"incomplete","providerData":{{"error":{{"code":6004,"status":429,"message":"429 您的使用量已超出频率限制，将在 2026-12-30 19:29:21 UTC+8 重置"}}}},"sessionId":"{sid}"}}"#
+            ),
+        ]
+        .join("\n");
+
+        let mut out = Vec::new();
+        parse_session_jsonl(&jsonl, sid, &db, &HashMap::new(), None, now_ms, &mut out);
+        assert!(out.is_empty(), "非报错消息与切模型前无模型归因的 429 都不应误产出");
+    }
+
+    #[test]
+    fn 服务端权威快照纠偏本机偏差并清理已恢复的陈旧记录() {
+        let now_ms = 1_798_600_000_000i64;
+        let fetched_at = now_ms - 5_000;
+        let server_reset = now_ms + 18 * 3_600_000;
+        let stale_local_reset = now_ms + 19 * 3_600_000; // 偏 1 小时
+
+        let mut local = HashMap::new();
+        local.insert(
+            "u1".to_string(),
+            vec![
+                ModelRateLimit {
+                    model_id: "deepseek-v4.1-flash".to_string(),
+                    model_name: "DeepSeek-V4.1-Flash".to_string(),
+                    reset_at_ms: stale_local_reset,
+                    source: "desktop_session".to_string(),
+                    observed_at_ms: fetched_at - 60_000,
+                },
+                ModelRateLimit {
+                    model_id: "hy4.1-flash".to_string(),
+                    model_name: "Hy4.1 flash".to_string(),
+                    reset_at_ms: now_ms + 20 * 60_000,
+                    source: "desktop_log".to_string(),
+                    observed_at_ms: fetched_at - 30_000,
+                },
+                // 服务端拉取之后新触发的 CLI 限流，应保留
+                ModelRateLimit {
+                    model_id: "glm-5.3-flash".to_string(),
+                    model_name: "GLM-5.3-Flash".to_string(),
+                    reset_at_ms: now_ms + 30 * 60_000,
+                    source: "cli_log".to_string(),
+                    observed_at_ms: fetched_at + 4_000,
+                },
+            ],
+        );
+
+        let mut server = HashMap::new();
+        server.insert(
+            "u1".to_string(),
+            ServerAccountLimitsSnapshot {
+                fetched_at_ms: fetched_at,
+                models: vec![
+                    ServerModelProgress {
+                        model_id: "deepseek-v4.1-flash".to_string(),
+                        model_name: "DeepSeek-V4.1-Flash".to_string(),
+                        status: "exhausted".to_string(),
+                        percent: 100,
+                        reset_at_ms: Some(server_reset),
+                        shared_models: vec![],
+                    },
+                    ServerModelProgress {
+                        model_id: "hy4.1-flash".to_string(),
+                        model_name: "Hy4.1 flash".to_string(),
+                        status: "normal".to_string(),
+                        percent: 12,
+                        reset_at_ms: None,
+                        shared_models: vec![],
+                    },
+                    ServerModelProgress {
+                        model_id: "glm-5.3-flash".to_string(),
+                        model_name: "GLM-5.3-Flash".to_string(),
+                        status: "normal".to_string(),
+                        percent: 0,
+                        reset_at_ms: None,
+                        shared_models: vec![],
+                    },
+                ],
+            },
+        );
+
+        let reconciled = reconcile_with_server_snapshots(local, &server, now_ms);
+        let list = reconciled.get("u1").expect("u1 应有限流记录");
+        assert_eq!(list.len(), 2);
+        // glm-5.3-flash（30 分钟）是服务端拉取之后新发生的，保留并排第一
+        assert_eq!(list[0].model_id, "glm-5.3-flash");
+        assert_eq!(list[0].source, "cli_log");
+        // deepseek-v4.1-flash 被服务端权威 reset_at 纠偏，不再偏 1 小时
+        assert_eq!(list[1].model_id, "deepseek-v4.1-flash");
+        assert_eq!(list[1].source, "server_api");
+        assert_eq!(list[1].reset_at_ms, server_reset);
+        // hy4.1-flash 服务端明确 normal 且本机条目早于拉取，已被清理
+        assert!(!list.iter().any(|item| item.model_id == "hy4.1-flash"));
     }
 }

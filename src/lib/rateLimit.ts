@@ -1,13 +1,16 @@
 import type { ModelRateLimit } from "./types";
 
-/** 筛选当前仍未过期的限流记录，并按恢复时刻从早到晚排序。 */
+/** 筛选当前仍未过期的限流记录，剔除未知占位模型，并按恢复时刻从早到晚排序。 */
 export function activeModelRateLimits(
   limits: readonly ModelRateLimit[] | undefined,
   nowMs: number
 ): ModelRateLimit[] {
   if (!limits?.length) return [];
   return limits
-    .filter((item) => Number.isFinite(item.resetAtMs) && item.resetAtMs > nowMs)
+    .filter((item) => {
+      const id = item.modelId?.trim().toLowerCase() ?? "";
+      return id !== "" && id !== "unknown" && Number.isFinite(item.resetAtMs) && item.resetAtMs > nowMs;
+    })
     .slice()
     .sort((a, b) => a.resetAtMs - b.resetAtMs || a.modelId.localeCompare(b.modelId));
 }

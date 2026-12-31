@@ -26,6 +26,13 @@ describe("rateLimit helpers", () => {
         observedAtMs: now - 60_000,
       },
       {
+        modelId: "unknown",
+        modelName: "未知模型",
+        resetAtMs: now + 600_000,
+        source: "desktop_log",
+        observedAtMs: now,
+      },
+      {
         modelId: "deepseek-v4.1-flash",
         modelName: "deepseek-v4.1-flash",
         resetAtMs: now + 900_000,

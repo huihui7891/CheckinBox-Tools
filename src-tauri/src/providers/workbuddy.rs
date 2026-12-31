@@ -63,6 +63,11 @@ const SUMMARY_PATH: &str = "/billing/meter/get-user-resource-summary";
 const PAID_PACKAGES_PATH: &str = "/billing/meter/get-user-resource-paid-packages";
 const FREE_PACKAGES_PATH: &str = "/billing/meter/get-user-resource-free-packages";
 const USAGE_PATH: &str = "/billing/meter/get-user-request-usage";
+// WorkBuddy 5.14+ 官方内置模型限流进度只读接口（与客户端模型选择器同源，不耗积分）
+const RATE_LIMIT_PROGRESS_PATH: &str = "/v2/chat/rate-limit/progress";
+const RATE_LIMIT_BATCH_SIZE: usize = 20;
+const RATE_LIMIT_MAX_BATCHES: usize = 2;
+const MODEL_CATALOG_TTL_SECS: u64 = 30 * 60;
 // 成长中心 · Buddy 派猫旅行接口（仅 CN 站 codebuddy.cn，无 /v2 前缀）
 const TRAVEL_CONFIG_PATH: &str = "/activity/growth/buddy/travel/config";
 const TRAVEL_STATUS_PATH: &str = "/activity/growth/buddy/travel/status";
@@ -205,6 +210,331 @@ pub async fn fetch_free_models(cred: &Value) -> Result<Vec<FreeModel>> {
         });
     }
     Ok(out)
+}
+
+/// 可查询限流进度的内置模型目录缓存（30 分钟内复用，避免每次 overview 重复拉目录）。
+fn rate_limit_catalog_slot() -> &'static Mutex<Option<(Instant, Vec<(String, String)>)>> {
+    static SLOT: OnceLock<Mutex<Option<(Instant, Vec<(String, String)>)>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn is_rate_limit_queryable_model_id(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    !lower.is_empty()
+        && !matches!(
+            lower.as_str(),
+            "auto" | "auto-chat" | "fast-model" | "balanced-model" | "deep-model"
+        )
+        && !lower.starts_with("custom-local:")
+        && !lower.starts_with("buddy-model:")
+}
+
+/// 从 `/console/enterprises/{scope}/models` 响应中提取可查询限流的内置模型 `(id, name)`。
+///
+/// 优先把 `ModelRateLimitCap.lines` 中的免费限流线排在最前面（确保落在首批 20 个之内），
+/// 展示名优先采用 `models[].name`（如 `DeepSeek-V4.1-Flash`），缺失时回退到 `displayName`。
+pub(crate) fn extract_queryable_models_from_payload(payload: &Value) -> Vec<(String, String)> {
+    let mut official_names: HashMap<String, String> = HashMap::new();
+    let mut ordered_models: Vec<(String, String)> = Vec::new();
+    if let Some(arr) = payload.get("models").and_then(Value::as_array) {
+        for m in arr {
+            let Some(id) = m
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| is_rate_limit_queryable_model_id(s))
+            else {
+                continue;
+            };
+            if m.get("groupId").and_then(Value::as_str) == Some("custom") {
+                continue;
+            }
+            let name = m
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_string();
+            official_names
+                .entry(id.to_ascii_lowercase())
+                .or_insert_with(|| name.clone());
+            ordered_models.push((id.to_string(), name));
+        }
+    }
+
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. 先放入 ModelRateLimitCap.lines 中的免费模型（优先级最高）
+    if let Some(lines) = payload
+        .get("productFeaturesConfig")
+        .and_then(|v| v.get("ModelRateLimitCap"))
+        .and_then(|v| v.get("lines"))
+        .and_then(Value::as_array)
+    {
+        for line in lines {
+            let Some(free_id) = line
+                .get("freeId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| is_rate_limit_queryable_model_id(s))
+            else {
+                continue;
+            };
+            let key = free_id.to_ascii_lowercase();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let name = official_names
+                .get(&key)
+                .cloned()
+                .or_else(|| {
+                    line.get("displayName")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| free_id.to_string());
+            out.push((free_id.to_string(), name));
+        }
+    }
+
+    // 2. 再补齐其余内置模型
+    for (id, name) in ordered_models {
+        let key = id.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push((id, name));
+        }
+    }
+
+    out
+}
+
+fn fallback_rate_limit_catalog() -> Vec<(String, String)> {
+    let local_names = crate::core::wb_limits::local_model_display_names();
+    let seeds = [
+        ("hy4.1-flash", "Hy4.1 flash"),
+        ("deepseek-v4.1-flash", "DeepSeek-V4.1-Flash"),
+        ("glm-5.3-flash", "GLM-5.3-Flash"),
+        ("kimi-k3.2-flash", "Kimi-K3.2-Flash"),
+        ("minimax-m3.1-flash", "MiniMax-M3.1-Flash"),
+    ];
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (id, default_name) in seeds {
+        let key = id.to_ascii_lowercase();
+        if seen.insert(key.clone()) {
+            let name = local_names
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| default_name.to_string());
+            out.push((id.to_string(), name));
+        }
+    }
+    for (id, name) in local_names {
+        if is_rate_limit_queryable_model_id(&id) && seen.insert(id.clone()) {
+            out.push((id, name));
+        }
+    }
+    out
+}
+
+async fn cached_rate_limit_catalog(cred: &Value) -> Vec<(String, String)> {
+    if let Ok(guard) = rate_limit_catalog_slot().lock() {
+        if let Some((at, items)) = guard.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(MODEL_CATALOG_TTL_SECS)
+                && !items.is_empty()
+            {
+                return items.clone();
+            }
+        }
+    }
+
+    let fetched = match fetch_models_payload(cred).await {
+        Ok(payload) => {
+            let list = extract_queryable_models_from_payload(&payload);
+            if list.is_empty() {
+                fallback_rate_limit_catalog()
+            } else {
+                list
+            }
+        }
+        Err(_) => fallback_rate_limit_catalog(),
+    };
+
+    if let Ok(mut guard) = rate_limit_catalog_slot().lock() {
+        *guard = Some((Instant::now(), fetched.clone()));
+    }
+    fetched
+}
+
+/// 解析 `POST /v2/chat/rate-limit/progress` 响应为权威模型限流进度列表。
+pub(crate) fn parse_rate_limit_progress_response(
+    body: &Value,
+    display_names: &HashMap<String, String>,
+) -> Result<Vec<crate::core::wb_limits::ServerModelProgress>> {
+    let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 {
+        let msg = body
+            .get("msg")
+            .or_else(|| body.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("接口返回异常");
+        return Err(anyhow!("限流进度接口返回错误 code={code}: {msg}"));
+    }
+    let Some(data) = body.get("data").and_then(Value::as_object) else {
+        return Err(anyhow!("限流进度响应缺少 data 对象"));
+    };
+    let Some(models_val) = data.get("models") else {
+        return Ok(Vec::new());
+    };
+    if models_val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = models_val.as_array() else {
+        return Err(anyhow!("限流进度响应 data.models 非数组"));
+    };
+
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(model_id) = item
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let percent = item
+            .get("percent")
+            .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))
+            .map(|p| p.clamp(0.0, 100.0).floor() as u8)
+            .unwrap_or(0);
+        let reset_at_ms = item
+            .get("reset_at")
+            .or_else(|| item.get("resetAt"))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_f64().map(|f| f as i64))
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            })
+            .filter(|&raw| raw > 0)
+            .map(|raw| if raw < 10_000_000_000 { raw * 1000 } else { raw });
+        let shared_models = item
+            .get("shared_models")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let model_name = display_names
+            .get(&model_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| model_id.to_string());
+
+        out.push(crate::core::wb_limits::ServerModelProgress {
+            model_id: model_id.to_string(),
+            model_name,
+            status,
+            percent,
+            reset_at_ms,
+            shared_models,
+        });
+    }
+    Ok(out)
+}
+
+/// 调 WorkBuddy 官方只读接口 `POST /v2/chat/rate-limit/progress` 拉取该 CN 账号的权威模型限流进度。
+///
+/// 与 WorkBuddy 5.14+ 客户端模型选择器同源、不耗积分；国际站不支持，直接跳过。
+pub async fn fetch_rate_limit_progress(
+    account: &Account,
+    cred: &Value,
+) -> Result<crate::core::wb_limits::ServerAccountLimitsSnapshot> {
+    if !is_cn_account(cred) {
+        return Err(anyhow!("仅国内站账号支持模型限流进度接口"));
+    }
+
+    let catalog = cached_rate_limit_catalog(cred).await;
+    if catalog.is_empty() {
+        return Err(anyhow!("无可查询的内置模型目录"));
+    }
+    let display_names: HashMap<String, String> = catalog
+        .iter()
+        .map(|(id, name)| (id.to_ascii_lowercase(), name.clone()))
+        .collect();
+    let model_ids: Vec<String> = catalog
+        .into_iter()
+        .take(RATE_LIMIT_BATCH_SIZE * RATE_LIMIT_MAX_BATCHES)
+        .map(|(id, _)| id)
+        .collect();
+
+    let client = crate::core::http::direct_client_builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(8))
+        .build()?;
+
+    let mut active_cred = cred.clone();
+    let mut refreshed_once = false;
+    let mut all_models: Vec<crate::core::wb_limits::ServerModelProgress> = Vec::new();
+    let mut seen_models: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for chunk in model_ids.chunks(RATE_LIMIT_BATCH_SIZE) {
+        let mut resp = client
+            .post(format!("{AUTH_BASE}{RATE_LIMIT_PROGRESS_PATH}"))
+            .headers(WorkBuddyProvider::auth_headers(&active_cred))
+            .header("content-type", "application/json")
+            .header("X-Client-Platform", "workbuddy")
+            .json(&json!({ "models": chunk }))
+            .send()
+            .await?;
+        if resp.status().as_u16() == 401 && !refreshed_once {
+            refreshed_once = true;
+            if let Some(fresh) = force_refresh_after_401(account, &active_cred).await {
+                active_cred = fresh;
+                resp = client
+                    .post(format!("{AUTH_BASE}{RATE_LIMIT_PROGRESS_PATH}"))
+                    .headers(WorkBuddyProvider::auth_headers(&active_cred))
+                    .header("content-type", "application/json")
+                    .header("X-Client-Platform", "workbuddy")
+                    .json(&json!({ "models": chunk }))
+                    .send()
+                    .await?;
+            }
+        }
+        if !resp.status().is_success() {
+            return Err(anyhow!("限流进度接口 HTTP {}", resp.status().as_u16()));
+        }
+        let body: Value = resp.json().await?;
+        let parsed = parse_rate_limit_progress_response(&body, &display_names)?;
+        for entry in parsed {
+            if seen_models.insert(entry.model_id.to_ascii_lowercase()) {
+                all_models.push(entry);
+            }
+        }
+    }
+
+    let fetched_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok(crate::core::wb_limits::ServerAccountLimitsSnapshot {
+        fetched_at_ms,
+        models: all_models,
+    })
 }
 
 pub struct WorkBuddyProvider {
@@ -2964,6 +3294,64 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore]
+    async fn live_probe_workbuddy_rate_limit_progress() {
+        let store = crate::core::store::AccountStore::load().expect("读取账号池失败");
+        let accounts = store.list_of("workbuddy");
+        assert!(!accounts.is_empty(), "本地账号池没有 WorkBuddy 账号");
+        let p = WorkBuddyProvider::new();
+        for acc in accounts.into_iter().take(1) {
+            let cred = store.credential("workbuddy", &acc.id).expect("读凭据失败");
+            if !is_cn_account(&cred) {
+                continue;
+            }
+            let cred = ensure_fresh(&acc, &cred).await;
+            let payload = fetch_models_payload(&cred).await.expect("拉模型目录失败");
+            let mut model_ids: Vec<String> = payload
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|id| {
+                            !id.is_empty()
+                                && !matches!(
+                                    id.to_ascii_lowercase().as_str(),
+                                    "auto" | "auto-chat" | "fast-model" | "balanced-model" | "deep-model"
+                                )
+                                && !id.starts_with("custom-local:")
+                                && !id.starts_with("buddy-model:")
+                        })
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            model_ids.truncate(20);
+            eprintln!("[rate-limit-probe] queried_models={:?}", model_ids);
+
+            for (tag, base) in [("auth_base", AUTH_BASE.to_string()), ("base_of", base_of(&cred))] {
+                let resp = p
+                    .http
+                    .post(format!("{base}/v2/chat/rate-limit/progress"))
+                    .headers(WorkBuddyProvider::auth_headers(&cred))
+                    .header("content-type", "application/json")
+                    .header("X-Client-Platform", "workbuddy")
+                    .json(&json!({ "models": model_ids }))
+                    .send()
+                    .await
+                    .expect("rate-limit/progress 请求失败");
+                let status = resp.status();
+                let body: Value = resp.json().await.unwrap_or(Value::Null);
+                eprintln!(
+                    "[rate-limit-probe:{tag}] http={status} body={}",
+                    serde_json::to_string(&body).unwrap_or_default()
+                );
+            }
+        }
+    }
+
     #[test]
     fn 签到响应校验_拒绝业务错误码与缺省空体() {
         let ok = parse_claim_response(&json!({
@@ -3040,5 +3428,82 @@ mod tests {
         }))
         .expect_err("业务错误码不能误判为可签到");
         assert!(err.to_string().contains("401"));
+    }
+
+    #[test]
+    fn 模型限流进度响应解析_支持秒级重置与共享池与业务错误拒绝() {
+        let payload = json!({
+            "models": [
+                {"id": "auto", "name": "Auto"},
+                {"id": "custom-local:my", "name": "Custom"},
+                {"id": "deepseek-v4.1-flash", "name": "DeepSeek-V4.1-Flash"},
+                {"id": "hy4.1-flash", "name": "Hy4.1 flash"}
+            ],
+            "productFeaturesConfig": {
+                "ModelRateLimitCap": {
+                    "lines": [
+                        {"freeId": "deepseek-v4.1-flash", "paidId": "deepseek-v4.1-flash-paid", "displayName": "Deepseek-V4.1-Flash"}
+                    ]
+                }
+            }
+        });
+        let catalog = extract_queryable_models_from_payload(&payload);
+        assert_eq!(catalog.len(), 2);
+        // 限流线优先排第一，且展示名采用官方 models[].name 的正确大小写
+        assert_eq!(
+            catalog[0],
+            (
+                "deepseek-v4.1-flash".to_string(),
+                "DeepSeek-V4.1-Flash".to_string()
+            )
+        );
+        assert_eq!(
+            catalog[1],
+            ("hy4.1-flash".to_string(), "Hy4.1 flash".to_string())
+        );
+
+        let names: HashMap<String, String> = catalog
+            .into_iter()
+            .map(|(id, name)| (id.to_ascii_lowercase(), name))
+            .collect();
+        let parsed = parse_rate_limit_progress_response(
+            &json!({
+                "code": 0,
+                "data": {
+                    "models": [
+                        {
+                            "model": "deepseek-v4.1-flash",
+                            "status": "exhausted",
+                            "percent": 100,
+                            "reset_at": 1798626561,
+                            "shared_models": ["deepseek-v4.1-flash-exp"]
+                        },
+                        {
+                            "model": "hy4.1-flash",
+                            "status": "normal",
+                            "percent": 0,
+                            "reset_at": 0
+                        }
+                    ]
+                }
+            }),
+            &names,
+        )
+        .expect("标准进度响应应解析成功");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].model_id, "deepseek-v4.1-flash");
+        assert_eq!(parsed[0].model_name, "DeepSeek-V4.1-Flash");
+        assert_eq!(parsed[0].status, "exhausted");
+        assert_eq!(parsed[0].percent, 100);
+        assert_eq!(parsed[0].reset_at_ms, Some(1_798_626_561_000));
+        assert_eq!(parsed[0].shared_models, vec!["deepseek-v4.1-flash-exp"]);
+        assert_eq!(parsed[1].status, "normal");
+        assert_eq!(parsed[1].reset_at_ms, None);
+
+        assert!(parse_rate_limit_progress_response(
+            &json!({"code": 401, "msg": "unauthorized"}),
+            &names
+        )
+        .is_err());
     }
 }

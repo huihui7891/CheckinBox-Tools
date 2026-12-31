@@ -562,11 +562,10 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
     }
     let mut fetch_tasks = Vec::new();
     let stored_accounts = store.list();
-    // WorkBuddy / CodeBuddy 本机模型限流倒计时（纯本地只读扫描，带 10s 缓存）。
+    // WorkBuddy / CodeBuddy 模型限流倒计时（服务端只读进度接口为主 + 本机只读扫描对账）。
     // 兼容历史账号池里非 uid 的旧 account.id：统一解析到真实 uid 后查表。
     let has_workbuddy = stored_accounts.iter().any(|a| a.provider == "workbuddy");
     let mut wb_uid_by_account_id: HashMap<String, String> = HashMap::new();
-    let mut wb_model_limits: HashMap<String, Vec<wb_limits::ModelRateLimit>> = HashMap::new();
     if has_workbuddy {
         for acc in stored_accounts.iter().filter(|a| a.provider == "workbuddy") {
             let real_uid = store
@@ -576,7 +575,11 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
                 .unwrap_or_else(|| acc.id.clone());
             wb_uid_by_account_id.insert(acc.id.clone(), real_uid);
         }
-        let wb_fallback_uid = client_login
+    }
+    // 仅在账号池只有 1 个 WorkBuddy 账号时才允许未归属日志回退到当前客户端登录 uid；
+    // 多账号池禁用 fallback_uid，避免切换账号后把 A 账号旧日志错算到 B 账号。
+    let wb_fallback_uid = if wb_uid_by_account_id.len() == 1 {
+        client_login
             .get("workbuddy")
             .and_then(|opt| opt.as_ref())
             .map(|c| {
@@ -584,9 +587,10 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
                     .get(&c.account_id)
                     .cloned()
                     .unwrap_or_else(|| c.account_id.clone())
-            });
-        wb_model_limits = wb_limits::active_limits_cached(wb_fallback_uid.as_deref());
-    }
+            })
+    } else {
+        None
+    };
 
     let total_stored = stored_accounts.len();
     let mut decrypt_failed = 0usize;
@@ -609,6 +613,14 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
         };
         // 当前登录的捕获客户端最新 token；非当前登录的临过期自动刷新（内部落盘）
         let cred = ensure_fresh_cred(&state, &account, &cred).await;
+        let wb_real_uid = if account.provider == "workbuddy" {
+            wb_uid_by_account_id
+                .get(&account.id)
+                .cloned()
+                .or_else(|| workbuddy::credential_uid(&cred))
+        } else {
+            None
+        };
 
         fetch_tasks.push(tokio::spawn(async move {
             // 兜底 label（`Qoder 01a1348c-3fc` 这种 id 前缀）才去换真实昵称，
@@ -627,13 +639,27 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
                 }
             }
 
-            let (status, error) = match provider.status(&account, &cred).await {
+            let status_fut = provider.status(&account, &cred);
+            let quota_fut = provider.quota(&account, &cred);
+            let wb_limits_fut = async {
+                if account.provider == "workbuddy" && workbuddy::is_cn_account(&cred) {
+                    if let Ok(snap) = workbuddy::fetch_rate_limit_progress(&account, &cred).await {
+                        if let Some(uid) = wb_real_uid.as_deref() {
+                            wb_limits::update_server_snapshot(uid, snap);
+                        }
+                    }
+                }
+            };
+
+            let (status_res, quota_res, _) = tokio::join!(status_fut, quota_fut, wb_limits_fut);
+
+            let (status, error) = match status_res {
                 Ok(s) => (Some(s), None),
                 Err(e) => (None, Some(crate::core::http::format_error_chain(&e))),
             };
 
             // 积分与签到是两个独立请求：积分失败不影响签到状态展示
-            let (quota, quota_error) = match provider.quota(&account, &cred).await {
+            let (quota, quota_error) = match quota_res {
                 Ok(q) => (Some(q), None),
                 Err(e) => (None, Some(crate::core::http::format_error_chain(&e))),
             };
@@ -649,11 +675,21 @@ pub async fn overview(app: AppHandle, state: State<'_, AppState>) -> Result<Over
         }));
     }
 
+    let mut fetched_list = Vec::with_capacity(fetch_tasks.len());
     for task in fetch_tasks {
-        let fetched = match task.await {
-            Ok(f) => f,
-            Err(_) => continue, // 任务 panic（不应发生）：跳过该账号
-        };
+        if let Ok(f) = task.await {
+            fetched_list.push(f);
+        }
+    }
+
+    // 所有账号并发拉取完毕后再统一汇总 WorkBuddy 限流状态（此时已包含最新服务端权威快照）
+    let wb_model_limits: HashMap<String, Vec<wb_limits::ModelRateLimit>> = if has_workbuddy {
+        wb_limits::active_limits_cached(wb_fallback_uid.as_deref())
+    } else {
+        HashMap::new()
+    };
+
+    for fetched in fetched_list {
         let account = &fetched.account;
         let provider = match state.provider(&account.provider) {
             Some(p) => p,
@@ -1177,6 +1213,13 @@ pub async fn refresh_quota(
         .quota(&account, &cred)
         .await
         .map_err(|e| crate::core::http::format_error_chain(&e))?;
+    // WorkBuddy CN 手动刷新额度时顺带同步服务端权威限流进度（静默降级，不影响主流程）
+    if provider_id == "workbuddy" && workbuddy::is_cn_account(&cred) {
+        if let Ok(snap) = workbuddy::fetch_rate_limit_progress(&account, &cred).await {
+            let real_uid = workbuddy::credential_uid(&cred).unwrap_or_else(|| account.id.clone());
+            wb_limits::update_server_snapshot(&real_uid, snap);
+        }
+    }
     // 用户主动刷新看到的最新积分也应该进趋势图，否则曲线和界面显示对不上
     let _ = quota_history::append(&quota_history::QuotaSnapshot::new(
         &account.provider,
@@ -2471,10 +2514,21 @@ pub async fn workbuddy_model_limits(
         return Ok(HashMap::new());
     }
     tokio::task::spawn_blocking(move || {
-        let fallback_uid = crate::core::client_switch::detect("workbuddy")
-            .ok()
-            .flatten()
-            .map(|d| d.account_id);
+        // 多账号池下禁用 fallback_uid，防止未归属日志在切换账号后串台
+        let fallback_uid = if wb_accounts.len() == 1 {
+            crate::core::client_switch::detect("workbuddy")
+                .ok()
+                .flatten()
+                .map(|d| {
+                    wb_accounts
+                        .iter()
+                        .find(|(aid, _)| aid == &d.account_id)
+                        .map(|(_, uid)| uid.clone())
+                        .unwrap_or(d.account_id)
+                })
+        } else {
+            None
+        };
         let by_uid = wb_limits::active_limits_fresh(fallback_uid.as_deref());
         let mut by_account_id: HashMap<String, Vec<wb_limits::ModelRateLimit>> = HashMap::new();
         for (account_id, real_uid) in wb_accounts {
