@@ -41,6 +41,7 @@ import CloseConfirmDialog from "./components/CloseConfirmDialog";
 import ChangelogDialog from "./components/ChangelogDialog";
 import NotificationsDialog from "./components/NotificationsDialog";
 import SwitchProgressDialog from "./components/SwitchProgressDialog";
+import TransferDialog, { type ExportFormat } from "./components/TransferDialog";
 import UpdateDialog from "./components/UpdateDialog";
 import UpdateMigrationNotice from "./components/UpdateMigrationNotice";
 import VersionJumpNotice from "./components/VersionJumpNotice";
@@ -122,6 +123,12 @@ export default function App() {
   const [tourRequested, setTourRequested] = useState(false);
   /** 更新日志弹窗 */
   const [changelogOpen, setChangelogOpen] = useState(false);
+  /** 账号导出/导入弹窗（顶栏快捷入口与设置页共用，原地弹出、关掉留在当前页） */
+  const [transferDialog, setTransferDialog] = useState<
+    | { mode: "import" }
+    | { mode: "export"; format: ExportFormat }
+    | null
+  >(null);
   /** 「随时看一眼」封面浮层：顶栏蛋图标打开，Esc/返回 关闭，不丢导航状态 */
   const [coverOpen, setCoverOpen] = useState(false);
   /** 实时读取的客户端内置模型（按平台分开缓存；支持模型面板用） */
@@ -1953,6 +1960,20 @@ export default function App() {
             </div>
             <button
               type="button"
+              className={`export-topbar-btn ${transferDialog?.mode === "export" ? "active" : ""}`}
+              onClick={() => setTransferDialog({ mode: "export", format: "native" })}
+              aria-label="导出账号"
+              aria-haspopup="dialog"
+              title="导出账号（备份 / Cockpit / Magpie）"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3v12" />
+                <path d="m7 8 5-5 5 5" />
+                <path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+              </svg>
+            </button>
+            <button
+              type="button"
               className={`logs-drawer-btn ${logsOpen ? "active" : ""}`}
               onClick={() => setLogsOpen((v) => !v)}
               aria-label="签到记录"
@@ -2099,6 +2120,7 @@ export default function App() {
             onTestNotification={() => void testNotification()}
             onStartTour={startTour}
             onOpenChangelog={() => setChangelogOpen(true)}
+            onOpenTransfer={(next) => setTransferDialog(next)}
             onOpenWebsite={openWebsite}
             onBackupRetentionChange={changeBackupRetention}
             focusBlock={settingsFocus}
@@ -2215,6 +2237,14 @@ export default function App() {
           currentVersion={updater.currentVersion}
           onClose={() => setChangelogOpen(false)}
           onOpenLink={openWebsite}
+        />
+      )}
+      {transferDialog && (
+        <TransferDialog
+          mode={transferDialog.mode}
+          initialExportFormat={transferDialog.mode === "export" ? transferDialog.format : "native"}
+          onClose={() => setTransferDialog(null)}
+          onImported={() => void refresh()}
         />
       )}
     </div>

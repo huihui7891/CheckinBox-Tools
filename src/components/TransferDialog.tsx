@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
+import checkinboxIcon from "../assets/checkinbox.png";
+import magpieIcon from "../assets/magpie.png";
+import cockpitIcon from "../assets/cockpit.png";
 import type {
   ExportOutcome,
   ImportOutcome,
@@ -29,10 +32,16 @@ const PLATFORM_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "trae", label: "单平台导出 → Trae CN" },
 ];
 
-const EXPORT_FORMAT_TABS: Array<{ value: ExportFormat; label: string; badge?: string }> = [
-  { value: "native", label: "CheckinBox 备份" },
-  { value: "magpie", label: "Magpie", badge: "实验" },
-  { value: "cockpit", label: "Cockpit Tools" },
+const EXPORT_FORMAT_TABS: Array<{
+  value: ExportFormat;
+  label: string;
+  icon: string;
+  lightBg?: boolean;
+  badge?: string;
+}> = [
+  { value: "native", label: "CheckinBox 备份", icon: checkinboxIcon },
+  { value: "cockpit", label: "Cockpit Tools", icon: cockpitIcon, lightBg: true },
+  { value: "magpie", label: "Magpie", icon: magpieIcon, lightBg: true, badge: "实验" },
 ];
 
 const MAGPIE_PROVIDER_TABS: Array<{
@@ -313,6 +322,12 @@ export default function TransferDialog({
                   className={`transfer-tab ${exportFormat === tab.value ? "active" : ""}`}
                   onClick={() => switchExportFormat(tab.value)}
                 >
+                  <img
+                    className={`transfer-format-icon tab ${tab.lightBg ? "is-light-bg" : ""}`}
+                    src={tab.icon}
+                    alt=""
+                    aria-hidden="true"
+                  />
                   <span>{tab.label}</span>
                   {tab.badge && <span className="transfer-tab-badge">{tab.badge}</span>}
                 </button>

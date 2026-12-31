@@ -551,6 +551,7 @@ body {
 .notices-button,
 .cover-button,
 .theme-toggle-btn,
+.export-topbar-btn,
 .logs-drawer-btn,
 .credits-topbar-btn {
   width: var(--ctrl-h);
@@ -569,6 +570,7 @@ body {
 .notices-button:hover,
 .cover-button:hover,
 .theme-toggle-btn:hover,
+.export-topbar-btn:hover,
 .logs-drawer-btn:hover,
 .credits-topbar-btn:hover {
   background: var(--surface-2);
@@ -576,6 +578,7 @@ body {
   border-color: var(--line-2);
 }
 
+.export-topbar-btn.active,
 .logs-drawer-btn.active,
 .credits-topbar-btn.active {
   background: var(--surface-2);
@@ -591,6 +594,7 @@ body {
 
 .cover-button svg,
 .theme-toggle-btn svg,
+.export-topbar-btn svg,
 .logs-drawer-btn svg,
 .credits-topbar-btn svg {
   width: 16px;

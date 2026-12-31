@@ -8,6 +8,9 @@ import TimeInput from "./TimeInput";
 import BackupPanel from "./BackupPanel";
 import TransferDialog, { type ExportFormat } from "./TransferDialog";
 import CreditsPanel from "./CreditsPanel";
+import checkinboxIcon from "../assets/checkinbox.png";
+import magpieIcon from "../assets/magpie.png";
+import cockpitIcon from "../assets/cockpit.png";
 
 const GITHUB_REPO_URL = "https://github.com/skyblueeelabs/CheckinBox-Tools";
 const GITHUB_PR_URL = `${GITHUB_REPO_URL}/pulls`;
@@ -133,6 +136,10 @@ interface Props {
   onStartTour?: () => void;
   /** 打开更新日志弹窗 */
   onOpenChangelog?: () => void;
+  /** 打开账号迁移弹窗（由 App 顶层统一托管；未传时退回组件内部状态） */
+  onOpenTransfer?: (
+    next: { mode: "import" } | { mode: "export"; format: ExportFormat }
+  ) => void;
   /** 打开外部网页链接 */
   onOpenWebsite?: (url: string) => void;
   /** 修改历史备份自动清理策略 */
@@ -183,6 +190,7 @@ export default function SettingsPanel({
   onTestNotification,
   onStartTour,
   onOpenChangelog,
+  onOpenTransfer,
   onOpenWebsite,
   onBackupRetentionChange,
   focusBlock,
@@ -252,12 +260,18 @@ export default function SettingsPanel({
   const uiIsPreset = UI_REFRESH_PRESETS.some((p) => p.value === uiSeconds);
   const [uiCustomMode, setUiCustomMode] = useState(false);
   const [uiCustomDraft, setUiCustomDraft] = useState("45");
-  /** 账号迁移对话框：null = 关闭 */
+  /** 账号迁移对话框：null = 关闭（独立渲染时回退使用） */
   const [transferState, setTransferState] = useState<
     | { mode: "import" }
     | { mode: "export"; format: ExportFormat }
     | null
   >(null);
+  const openTransfer = (
+    next: { mode: "import" } | { mode: "export"; format: ExportFormat }
+  ) => {
+    if (onOpenTransfer) onOpenTransfer(next);
+    else setTransferState(next);
+  };
   const commitUiCustom = () => {
     const n = Number(uiCustomDraft);
     const seconds =
@@ -1071,9 +1085,10 @@ export default function SettingsPanel({
             <button
               type="button"
               className="transfer-entry-card"
-              onClick={() => setTransferState({ mode: "export", format: "native" })}
+              onClick={() => openTransfer({ mode: "export", format: "native" })}
             >
               <span className="transfer-entry-title">
+                <img className="transfer-format-icon card" src={checkinboxIcon} alt="" aria-hidden="true" />
                 CheckinBox 备份包
                 <span className="transfer-entry-badge safe">加密</span>
               </span>
@@ -1082,24 +1097,26 @@ export default function SettingsPanel({
             <button
               type="button"
               className="transfer-entry-card"
-              onClick={() => setTransferState({ mode: "export", format: "magpie" })}
+              onClick={() => openTransfer({ mode: "export", format: "cockpit" })}
             >
               <span className="transfer-entry-title">
-                导出给 Magpie
-                <span className="transfer-entry-badge third">第三方 · 实验</span>
-              </span>
-              <span className="transfer-entry-desc">按协议适配 · 建议小号自测并反馈</span>
-            </button>
-            <button
-              type="button"
-              className="transfer-entry-card"
-              onClick={() => setTransferState({ mode: "export", format: "cockpit" })}
-            >
-              <span className="transfer-entry-title">
+                <img className="transfer-format-icon card is-light-bg" src={cockpitIcon} alt="" aria-hidden="true" />
                 导出给 Cockpit
                 <span className="transfer-entry-badge third">第三方</span>
               </span>
               <span className="transfer-entry-desc">明文兼容包 · 4 平台批量迁移</span>
+            </button>
+            <button
+              type="button"
+              className="transfer-entry-card"
+              onClick={() => openTransfer({ mode: "export", format: "magpie" })}
+            >
+              <span className="transfer-entry-title">
+                <img className="transfer-format-icon card is-light-bg" src={magpieIcon} alt="" aria-hidden="true" />
+                导出给 Magpie
+                <span className="transfer-entry-badge third">第三方 · 实验</span>
+              </span>
+              <span className="transfer-entry-desc">按协议适配 · 建议小号自测并反馈</span>
             </button>
           </div>
           <div className="set-row">
@@ -1111,7 +1128,7 @@ export default function SettingsPanel({
               <button
                 type="button"
                 className="btn small"
-                onClick={() => setTransferState({ mode: "import" })}
+                onClick={() => openTransfer({ mode: "import" })}
               >
                 导入账号…
               </button>

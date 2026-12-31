@@ -647,4 +647,48 @@ describe("桌面窗口", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "重新读取" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
+
+  it("顶栏导出账号快捷入口原地弹出迁移弹窗，关闭后留在当前页", async () => {
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute("open", "");
+      };
+    }
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      switch (command) {
+        case "overview":
+          return overview;
+        case "get_config":
+          return config;
+        case "autostart_enabled":
+          return false;
+        case "list_magpie_export_candidates":
+          return [];
+        default:
+          return [];
+      }
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /进入 CheckinBox/ }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "导出账号" }));
+    expect(await screen.findByRole("heading", { name: "导出 CheckinBox 备份包" })).toBeInTheDocument();
+
+    const nativeTab = screen.getByRole("tab", { name: /CheckinBox 备份/ });
+    const magpieTab = screen.getByRole("tab", { name: /Magpie/ });
+    const cockpitTab = screen.getByRole("tab", { name: /Cockpit Tools/ });
+    expect(nativeTab.querySelector("img.transfer-format-icon")).not.toBeNull();
+    expect(magpieTab.querySelector("img.transfer-format-icon")).not.toBeNull();
+    expect(cockpitTab.querySelector("img.transfer-format-icon")).not.toBeNull();
+    fireEvent.click(magpieTab);
+    expect(await screen.findByRole("heading", { name: "导出给 Magpie" })).toBeInTheDocument();
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "关闭" })[0]);
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "导出给 Magpie" })).not.toBeInTheDocument()
+    );
+    expect(document.querySelector(".brand-name")?.textContent).toBe("总览");
+  });
 });

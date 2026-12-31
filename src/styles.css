@@ -4493,6 +4493,25 @@ button:disabled {
   letter-spacing: -0.01em;
   color: var(--text);
 }
+.transfer-format-icon {
+  flex: none;
+  display: inline-block;
+  object-fit: cover;
+}
+.transfer-format-icon.is-light-bg {
+  border: 1px solid var(--line);
+  background: #ffffff;
+}
+.transfer-format-icon.card {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.transfer-format-icon.tab {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
 .transfer-entry-badge {
   font-size: 10.5px;
   font-weight: 650;
