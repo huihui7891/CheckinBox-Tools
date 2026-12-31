@@ -11,6 +11,14 @@ use crate::notifications::{self, NoticeKind};
 /// (版本号, 说明正文)。正文按行分段展示。
 const NOTES: &[(&str, &str)] = &[
     (
+        "0.4.4",
+        "涉及平台：WorkBuddy · 讯飞 Loomy · Trae CN · 豆包 · 账号迁移（当前共覆盖 13 个平台）。\n\
+         新增：顶栏新增「导出账号」快捷入口，账号迁移弹窗重构为 iOS 风格并配齐三类导出目标图标；新增「导出给 Magpie（实验）」（响应 [Issue #13](https://github.com/skyblueeelabs/CheckinBox-Tools/issues/13)），仅生成本地导入文件不做反代转发。注：作者无小号实测 Magpie 线上转发，第三方代理风险自担，欢迎小号自测与 PR。\n\
+         修复：WorkBuddy 模型限流倒计时接入官方只读进度接口并对账本机日志，彻底消除「未知模型」与跨模型/跨账号导致的倒计时偏差（无需升级 WorkBuddy 客户端）；同时拦截网关裸 401 误消耗 refresh_token 导致的掉线。\n\
+         修复：讯飞 Loomy 适配 2.0 网页工作区签到接口并自动提取 loomy_web_session；优化豆包 710010702 拒绝时的官方客户端领取引导。\n\
+         说明：感谢 NO.001 · H 点亮首块致谢铭牌！直接覆盖安装或在应用内检查更新即可，账号池、备注与历史记录都会保留；遇到问题欢迎到 [GitHub Issues](https://github.com/skyblueeelabs/CheckinBox-Tools/issues) 反馈。",
+    ),
+    (
         "0.4.3",
         "涉及平台：全平台 · WorkBuddy（当前共覆盖 13 个平台）。\n\
          新增：WorkBuddy 账号卡新增内置模型限流恢复倒计时（测试功能，纯本机只读观测、零消耗，到点自动消失）；新增社区致谢与共创页、侧栏 GitHub 快捷入口，首页公告改由后端直连拉取。\n\
