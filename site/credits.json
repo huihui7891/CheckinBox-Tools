@@ -15,5 +15,12 @@
       "url": "https://github.com/skyblueeelabs/CheckinBox-Tools/pull/8"
     }
   ],
-  "patrons": []
+  "patrons": [
+    {
+      "serial": "001",
+      "name": "H",
+      "date": "2026.12",
+      "quote": "H"
+    }
+  ]
 }

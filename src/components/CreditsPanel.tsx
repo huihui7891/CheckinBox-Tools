@@ -405,9 +405,6 @@ export default function CreditsPanel({
                 </article>
               ))}
             </div>
-            <p className="credits-empty-hint">
-              所有功能永久免费开放 · 如自愿请喝咖啡并备注昵称，将为你点亮并永久保留专属编号铭牌
-            </p>
           </div>
         ) : showMarquee ? (
           <div className={`credits-marquee ${marqueePaused ? "is-paused" : ""}`}>
@@ -447,6 +444,9 @@ export default function CreditsPanel({
             ))}
           </div>
         )}
+        <p className="credits-empty-hint">
+          所有功能永久免费开放 · 如自愿请喝咖啡并备注昵称（可自愿附一句留言），将为你点亮并永久保留专属编号铭牌
+        </p>
       </section>
 
       {lightbox && (
