@@ -133,7 +133,7 @@ export const WELFARE_META: Record<string, WelfareMeta> = {
     unit: "积分",
     dailyMode: "auto",
     dailyNote: "当日有效",
-    extraNote: "支持本机 Loomy（v1/v2）只读导入、每日积分自动刷新与余额/流水查看；暂不做客户端切号",
+    extraNote: "支持本机 Loomy 2.x 只读导入（网页会话）、每日签到自动领取与余额/流水查看；暂不做客户端切号",
     docs: {
       label: "官方积分说明",
       url: "https://loomy.xunfei.cn/docs/user-guide/credits",
