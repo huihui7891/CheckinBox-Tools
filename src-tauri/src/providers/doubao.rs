@@ -75,7 +75,7 @@ const CODE_SIGNIN_CLOSED: i64 = 710010702;
 pub const LOGIN_WINDOW_URL: &str = "https://www.doubao.com/chat/";
 
 const SIGNIN_CLOSED_MESSAGE: &str =
-    "豆包平台暂时拒绝签到（710010702，可能是灰度/风控/时段限制），稍后重试";
+    "豆包平台暂时拒绝签到（710010702，可能是灰度/风控/时段限制），可稍后重试或直接在豆包官方客户端内手动领取";
 
 // ---------------------------------------------------------------------------
 // 数值解析（兼容 agw-js-conv: str 的字符串数值与常规 JSON 数字）

@@ -493,7 +493,7 @@ pub async fn fetch_rate_limit_progress(
     let mut seen_models: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for chunk in model_ids.chunks(RATE_LIMIT_BATCH_SIZE) {
-        let mut resp = client
+        let resp = client
             .post(format!("{AUTH_BASE}{RATE_LIMIT_PROGRESS_PATH}"))
             .headers(WorkBuddyProvider::auth_headers(&active_cred))
             .header("content-type", "application/json")
@@ -501,11 +501,23 @@ pub async fn fetch_rate_limit_progress(
             .json(&json!({ "models": chunk }))
             .send()
             .await?;
-        if resp.status().as_u16() == 401 && !refreshed_once {
+        let mut status = resp.status();
+        let www_auth = resp
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut body: Value = resp.json().await.unwrap_or(Value::Null);
+        if status.as_u16() == 401 && !refreshed_once {
             refreshed_once = true;
-            if let Some(fresh) = force_refresh_after_401(account, &active_cred).await {
+            let next_cred = if is_authoritative_401(www_auth.as_deref(), &body) {
+                force_refresh_after_401(account, &active_cred).await
+            } else {
+                adopt_newer_without_refresh(account, &active_cred).await
+            };
+            if let Some(fresh) = next_cred {
                 active_cred = fresh;
-                resp = client
+                let retry = client
                     .post(format!("{AUTH_BASE}{RATE_LIMIT_PROGRESS_PATH}"))
                     .headers(WorkBuddyProvider::auth_headers(&active_cred))
                     .header("content-type", "application/json")
@@ -513,12 +525,13 @@ pub async fn fetch_rate_limit_progress(
                     .json(&json!({ "models": chunk }))
                     .send()
                     .await?;
+                status = retry.status();
+                body = retry.json().await.unwrap_or(Value::Null);
             }
         }
-        if !resp.status().is_success() {
-            return Err(anyhow!("限流进度接口 HTTP {}", resp.status().as_u16()));
+        if !status.is_success() {
+            return Err(anyhow!("限流进度接口 HTTP {}", status.as_u16()));
         }
-        let body: Value = resp.json().await?;
         let parsed = parse_rate_limit_progress_response(&body, &display_names)?;
         for entry in parsed {
             if seen_models.insert(entry.model_id.to_ascii_lowercase()) {
@@ -583,13 +596,13 @@ impl WorkBuddyProvider {
         self.post_json_with_headers(path, cred, body, &[]).await
     }
 
-    async fn post_json_with_headers(
+    async fn post_json_raw_with_headers(
         &self,
         path: &str,
         cred: &Value,
         body: Value,
         extra: &[(&str, &str)],
-    ) -> Result<(reqwest::StatusCode, Value)> {
+    ) -> Result<(reqwest::StatusCode, Option<String>, Value)> {
         let mut req = self
             .http
             .post(format!("{}{path}", base_of(cred)))
@@ -600,7 +613,25 @@ impl WorkBuddyProvider {
         }
         let resp = req.json(&body).send().await?;
         let status = resp.status();
+        let www_auth = resp
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let body: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok((status, www_auth, body))
+    }
+
+    async fn post_json_with_headers(
+        &self,
+        path: &str,
+        cred: &Value,
+        body: Value,
+        extra: &[(&str, &str)],
+    ) -> Result<(reqwest::StatusCode, Value)> {
+        let (status, _, body) = self
+            .post_json_raw_with_headers(path, cred, body, extra)
+            .await?;
         Ok((status, body))
     }
 
@@ -616,12 +647,12 @@ impl WorkBuddyProvider {
             .await
     }
 
-    async fn get_json_with_headers(
+    async fn get_json_raw_with_headers(
         &self,
         path: &str,
         cred: &Value,
         extra: &[(&str, &str)],
-    ) -> Result<(reqwest::StatusCode, Value)> {
+    ) -> Result<(reqwest::StatusCode, Option<String>, Value)> {
         let mut req = self
             .http
             .get(format!("{}{path}", base_of(cred)))
@@ -631,7 +662,22 @@ impl WorkBuddyProvider {
         }
         let resp = req.send().await?;
         let status = resp.status();
+        let www_auth = resp
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let body: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok((status, www_auth, body))
+    }
+
+    async fn get_json_with_headers(
+        &self,
+        path: &str,
+        cred: &Value,
+        extra: &[(&str, &str)],
+    ) -> Result<(reqwest::StatusCode, Value)> {
+        let (status, _, body) = self.get_json_raw_with_headers(path, cred, extra).await?;
         Ok((status, body))
     }
 
@@ -642,11 +688,16 @@ impl WorkBuddyProvider {
         cred: &Value,
         extra: &[(&str, &str)],
     ) -> Result<(reqwest::StatusCode, Value)> {
-        let (status, resp) = self.get_json_with_headers(path, cred, extra).await?;
+        let (status, www_auth, resp) = self.get_json_raw_with_headers(path, cred, extra).await?;
         if status.as_u16() != 401 {
             return Ok((status, resp));
         }
-        let Some(fresh) = force_refresh_after_401(account, cred).await else {
+        let fresh = if is_authoritative_401(www_auth.as_deref(), &resp) {
+            force_refresh_after_401(account, cred).await
+        } else {
+            adopt_newer_without_refresh(account, cred).await
+        };
+        let Some(fresh) = fresh else {
             return Ok((status, resp));
         };
         self.get_json_with_headers(path, &fresh, extra).await
@@ -660,13 +711,18 @@ impl WorkBuddyProvider {
         body: Value,
         extra: &[(&str, &str)],
     ) -> Result<(reqwest::StatusCode, Value)> {
-        let (status, resp) = self
-            .post_json_with_headers(path, cred, body.clone(), extra)
+        let (status, www_auth, resp) = self
+            .post_json_raw_with_headers(path, cred, body.clone(), extra)
             .await?;
         if status.as_u16() != 401 {
             return Ok((status, resp));
         }
-        let Some(fresh) = force_refresh_after_401(account, cred).await else {
+        let fresh = if is_authoritative_401(www_auth.as_deref(), &resp) {
+            force_refresh_after_401(account, cred).await
+        } else {
+            adopt_newer_without_refresh(account, cred).await
+        };
+        let Some(fresh) = fresh else {
             return Ok((status, resp));
         };
         self.post_json_with_headers(path, &fresh, body, extra).await
@@ -1528,6 +1584,55 @@ pub async fn ensure_fresh(account: &Account, cred: &Value) -> Value {
             latest
         }
     }
+}
+
+/// 判断 HTTP 401 是否明确表示 access_token 被网关拒绝（带 `invalid_token` 挑战或明确非零业务码）。
+///
+/// 对齐 Magpie `workbuddy 0.2.100` 实证：WorkBuddy 网关偶发对有效 token 返回 HTML / 空包体 / 无错误码的“裸 401”；
+/// 此时绝不消耗一次性 `refresh_token`（否则易触发 `12153 refresh token revoked` 把账号踢下线）。
+fn is_authoritative_401(www_authenticate: Option<&str>, body: &Value) -> bool {
+    if www_authenticate
+        .map(|v| v.to_ascii_lowercase().contains("invalid_token"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let has_biz_code = body
+        .get("code")
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .is_some_and(|code| code != 0);
+    if has_biz_code {
+        return true;
+    }
+    body.get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("invalid_token"))
+}
+
+/// 遇到裸 401 时的安全兜底：只采纳池内或本机桌面端**已经保存好**的更新 token，绝不主动消耗 `refresh_token`。
+async fn adopt_newer_without_refresh(account: &Account, cred: &Value) -> Option<Value> {
+    let lock = account_lock(account).await;
+    let _guard = lock.lock().await;
+
+    let latest = pool_fetch(account).unwrap_or_else(|| cred.clone());
+    let rejected = cred["access_token"].as_str().unwrap_or("");
+    let latest_token = latest["access_token"].as_str().unwrap_or("");
+    if !latest_token.is_empty() && latest_token != rejected {
+        return Some(latest);
+    }
+
+    if let Some(local_cred) = local_same_login(account, &latest) {
+        if local_cred_newer(&local_cred, &latest) {
+            let merged = adopt_local(&latest, &local_cred);
+            pool_persist(account, &merged);
+            sync_refreshed_to_cli(&[&latest, &local_cred], &merged);
+            return Some(merged);
+        }
+    }
+    None
 }
 
 /// 接口返回 401 时的抢救：先看池里是否已有别的任务刷出的新凭据，再核对客户端，
@@ -3505,5 +3610,26 @@ mod tests {
             &names
         )
         .is_err());
+    }
+
+    #[test]
+    fn 裸401不消耗refresh_token_仅明确invalid_token或业务码才触发续期() {
+        // 裸 401（HTML/空响应、无 code、code=0）：不得消耗一次性 refresh_token
+        assert!(!is_authoritative_401(None, &Value::Null));
+        assert!(!is_authoritative_401(Some("Bearer realm=\"workbuddy\""), &Value::Null));
+        assert!(!is_authoritative_401(None, &json!({})));
+        assert!(!is_authoritative_401(None, &json!({"code": 0, "message": "unauthorized"})));
+
+        // 权威 401：带 WWW-Authenticate invalid_token、非零业务码或 error=invalid_token
+        assert!(is_authoritative_401(
+            Some("Bearer error=\"invalid_token\", error_description=\"expired\""),
+            &Value::Null
+        ));
+        assert!(is_authoritative_401(None, &json!({"code": 401, "msg": "unauthorized"})));
+        assert!(is_authoritative_401(None, &json!({"code": "12153"})));
+        assert!(is_authoritative_401(
+            None,
+            &json!({"error": "invalid_token", "error_description": "session expired"})
+        ));
     }
 }
